@@ -4,8 +4,15 @@ const { wrap, AppError } = require('../middleware/errors');
 const { authenticate, requireRole } = require('../middleware/auth');
 const { binarySearchService } = require('../services/binarySearchService');
 const { resolveLotSupervisor, getAllCuttingSupervisors } = require('../services/userDirectory');
+const { syncAllGoogleSheets } = require('../services/googleSheetSync');
 
 router.use(authenticate);
+
+// POST /materials/refresh-sheets - Sync Google Sheets (old_rgp, old_purchase_orders, old_doori, old_zip) -> MySQL -> RAM index
+router.post('/refresh-sheets', wrap(async (req, res) => {
+  const result = await syncAllGoogleSheets();
+  res.json(result);
+}));
 
 // GET /materials/supervisors - Return all distinct supervisor names from cutting_header & user_details_app
 router.get('/supervisors', wrap(async (req, res) => {
