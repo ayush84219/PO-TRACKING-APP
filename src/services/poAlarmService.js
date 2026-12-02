@@ -446,11 +446,16 @@ async function openPoAlarm({ eventId, poNumber, userId, userName }) {
 async function getPendingAlarmsForUser(userId) {
   try {
     const [rows] = await pool.query(
-      `SELECT event_id AS eventId, po_number AS poNumber, supplier_name AS supplierName,
-              amount, received_at AS receivedAt, status, expires_at AS expiresAt
-       FROM po_alarm_events_app
-       WHERE status IN ('SENT', 'DELIVERED', 'PENDING') AND (expires_at IS NULL OR expires_at > NOW())
-       ORDER BY id DESC LIMIT 5`
+      `SELECT pa.event_id AS eventId, pa.po_number AS poNumber, pa.supplier_name AS supplierName,
+              pa.amount, pa.received_at AS receivedAt, pa.status, pa.expires_at AS expiresAt
+       FROM po_alarm_events_app pa
+       INNER JOIN user_app u ON u.id = ?
+       WHERE pa.status IN ('SENT', 'DELIVERED', 'PENDING')
+         AND (pa.expires_at IS NULL OR pa.expires_at > NOW())
+         AND (pa.recipient_user_id = ? OR pa.recipient_user_id IS NULL)
+         AND pa.received_at >= u.created_at
+       ORDER BY pa.id DESC LIMIT 5`,
+      [userId, userId]
     );
     return rows.map((r) => {
       const amtStr = String(r.amount || '');

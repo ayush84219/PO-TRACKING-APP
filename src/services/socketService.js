@@ -265,9 +265,11 @@ function initSocket(httpServer) {
                  nq.title, nq.message, nq.payload, nq.status, nq.created_at AS createdAt,
                  nq.acknowledged_at AS acknowledgedAt, nq.acknowledged_by_name AS acknowledgedByName
           FROM notification_queue_app nq
+          INNER JOIN user_app u ON u.id = ?
           WHERE (nq.user_id = ? OR (nq.user_id IS NULL AND nq.target_role = ?))
+            AND nq.created_at >= u.created_at
         `;
-        params.push(user.id, user.role);
+        params.push(user.id, user.id, user.role);
 
         if (lastSyncTime) {
           query += ` AND nq.created_at > ?`;

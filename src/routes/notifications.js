@@ -38,12 +38,18 @@ router.use(authenticate);
 router.get('/', wrap(async (req, res) => {
   const limit = Math.min(parseInt(req.query.limit) || 50, 100);
   const [items] = await pool.query(
-    `SELECT id, title, message, lot_number AS lotNumber, is_read AS isRead, created_at AS createdAt
-     FROM notifications_app WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+    `SELECT n.id, n.title, n.message, n.lot_number AS lotNumber, n.is_read AS isRead, n.created_at AS createdAt
+     FROM notifications_app n
+     INNER JOIN user_app u ON u.id = n.user_id
+     WHERE n.user_id = ? AND n.created_at >= u.created_at
+     ORDER BY n.created_at DESC, n.id DESC LIMIT ?`,
     [req.user.id, limit]
   );
   const [[c]] = await pool.query(
-    'SELECT COUNT(*) AS unread FROM notifications_app WHERE user_id = ? AND is_read = 0',
+    `SELECT COUNT(*) AS unread
+     FROM notifications_app n
+     INNER JOIN user_app u ON u.id = n.user_id
+     WHERE n.user_id = ? AND n.is_read = 0 AND n.created_at >= u.created_at`,
     [req.user.id]
   );
   res.json({
@@ -350,9 +356,9 @@ router.post('/sync', wrap(async (req, res) => {
     }
   }
 
-  // 3. Fetch missed notifications since lastSyncTimestamp
-  let missedWhere = 'user_id = ?';
-  const missedParams = [me.id];
+  // 3. Fetch missed notifications since lastSyncTimestamp (only created after user's account creation)
+  let missedWhere = 'user_id = ? AND created_at >= (SELECT created_at FROM user_app WHERE id = ?)';
+  const missedParams = [me.id, me.id];
   if (lastSyncTimestamp) {
     missedWhere += ' AND created_at > ?';
     missedParams.push(new Date(lastSyncTimestamp));
@@ -513,13 +519,15 @@ router.get('/missed', wrap(async (req, res) => {
   const me = req.user;
   const { lastSyncTime } = req.query;
 
-  const params = [me.id, me.role, me.role];
+  const params = [me.id, me.id, me.role, me.role];
   let query = `
     SELECT nq.id, nq.event_id AS eventId, nq.lot_number AS billNumber,
            nq.title, nq.message, nq.payload, nq.status, nq.created_at AS createdAt,
            nq.acknowledged_at AS acknowledgedAt, nq.acknowledged_by_name AS acknowledgedByName
     FROM notification_queue_app nq
+    INNER JOIN user_app u ON u.id = ?
     WHERE (nq.user_id = ? OR nq.target_role = ? OR ? = 'admin')
+      AND nq.created_at >= u.created_at
   `;
 
   if (lastSyncTime) {
