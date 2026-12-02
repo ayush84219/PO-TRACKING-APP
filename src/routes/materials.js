@@ -592,11 +592,12 @@ async function lookupDoori(upperLot, digitsOnly, fastMatch = null) {
 }
 
 /**
- * GET /materials/lookup/:lot
+ * GET /materials/lookup?lot=... (and /lookup/:lot or /lookup/RGP/2026/1551 with slashes)
  * Universal lookup endpoint for both POs and RGPs.
  */
-router.get('/lookup/:lot', wrap(async (req, res) => {
-  const lot = (req.params.lot || '').trim();
+const handleLookup = wrap(async (req, res) => {
+  const pathLot = req.path && req.path !== '/' ? decodeURIComponent(req.path.replace(/^\/+/, '')) : '';
+  const lot = String(req.query.lot || req.params.lot || pathLot || '').trim();
   if (!lot) return res.json({ exists: false });
 
   const upperLot = lot.toUpperCase();
@@ -1104,7 +1105,11 @@ router.get('/lookup/:lot', wrap(async (req, res) => {
     items: [],
     supervisor: 'Sanjay',
   });
-}));
+});
+
+router.get('/lookup', handleLookup);
+router.get('/lookup/:lot', handleLookup);
+router.use('/lookup', handleLookup);
 
 // GET /materials/search-rgp - search both live rgp and old_rgp tables (supports last 4 digits, vendor, description)
 router.get('/search-rgp', wrap(async (req, res) => {
