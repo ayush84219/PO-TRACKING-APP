@@ -161,6 +161,7 @@ async function checkNewPurchaseOrders() {
           targetRole: u.role,
           title,
           message,
+          initialStatus: 'delivered',
           payload: {
             poNumber: formattedPo,
             lotNo,
@@ -270,15 +271,15 @@ async function checkNewPurchaseOrders() {
 
         if (poTargetIds.length > 0) {
           emitToUsers(poTargetIds, 'new_notification', socketPayload);
+          emitToUsers(poTargetIds, 'po:new', {
+            poNumber: formattedPo,
+            vendorName: vendor,
+            designName: po.design_name,
+            designCategory: po.design_category,
+            totalQty,
+            unit,
+          });
         }
-        io.emit('po:new', {
-          poNumber: formattedPo,
-          vendorName: vendor,
-          designName: po.design_name,
-          designCategory: po.design_category,
-          totalQty,
-          unit,
-        });
         console.log(`[POWatcher] 📡 Targeted Socket.IO notification sent to user IDs [${poTargetIds.join(', ')}] for ${formattedPo}`);
       }
 

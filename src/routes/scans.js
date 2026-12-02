@@ -720,6 +720,7 @@ router.post('/', wrap(async (req, res) => {
           targetRole: target.role,
           title: notifTitle,
           message: notifMessage,
+          initialStatus: 'delivered',
           payload: { eventId, lotNumber: docLot, materialName, gateOfficerName: me.name, type: 'rgp_gate_out' },
         }).catch(() => { });
       }
@@ -781,6 +782,7 @@ router.post('/', wrap(async (req, res) => {
           targetRole: target.role,
           title: notifTitle,
           message: notifMessage,
+          initialStatus: 'delivered',
           payload: {
             eventId,
             lotNumber: docLot,
@@ -849,6 +851,7 @@ router.post('/', wrap(async (req, res) => {
           targetRole: target.role,
           title: storeTitle,
           message: storeMessage,
+          initialStatus: 'delivered',
           payload: {
             eventId,
             lotNumber: docLot,

@@ -526,7 +526,7 @@ router.get('/missed', wrap(async (req, res) => {
            nq.acknowledged_at AS acknowledgedAt, nq.acknowledged_by_name AS acknowledgedByName
     FROM notification_queue_app nq
     INNER JOIN user_app u ON u.id = ?
-    WHERE (nq.user_id = ? OR nq.target_role = ? OR ? = 'admin')
+    WHERE (nq.user_id = ? OR (nq.user_id IS NULL AND (nq.target_role = ? OR ? = 'admin')))
       AND nq.created_at >= u.created_at
   `;
 

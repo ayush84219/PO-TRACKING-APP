@@ -26,19 +26,9 @@ function initSocket(httpServer) {
       const headers = socket.handshake.headers || {};
       const rawToken = auth.token || (headers.authorization && headers.authorization.startsWith('Bearer ') ? headers.authorization.slice(7) : null);
 
-      if (!rawToken) {
-        // Guest connection (e.g. app just launched before login)
+      if (!rawToken || rawToken === 'guest') {
+        // Guest connection (never joins any user or role notification rooms)
         socket.user = { id: 0, name: 'Guest', role: 'guest' };
-        return next();
-      }
-
-      // Support demo and offline tokens
-      if (rawToken.startsWith('demo_') || rawToken.startsWith('offline_token_')) {
-        let role = 'supervisor';
-        if (rawToken.includes('gate')) role = 'gate';
-        else if (rawToken.includes('store')) role = 'store';
-        else if (rawToken.includes('admin')) role = 'admin';
-        socket.user = { id: 1, name: `${role.toUpperCase()} User`, role, baseRole: role };
         return next();
       }
 
@@ -81,45 +71,31 @@ function initSocket(httpServer) {
       joinUserRooms(socket, user);
     }
 
-    // Dynamic Auth / Room Join Event (handles late login, role switch, or token refresh)
+    // Dynamic Auth / Room Join Event (requires valid JWT; never trusts unverified client role)
     socket.on('auth:identify', async (data) => {
       try {
-        const { token, role, userId, name } = data || {};
-        let targetUser = null;
-        if (token) {
-          try {
-            if (token.startsWith('demo_') || token.startsWith('offline_token_')) {
-              let r = role || 'supervisor';
-              if (token.includes('gate')) r = 'gate';
-              else if (token.includes('store')) r = 'store';
-              else if (token.includes('admin')) r = 'admin';
-              targetUser = { id: userId || 1, name: name || `${r.toUpperCase()} User`, role: r, baseRole: r };
-            } else {
-              const decoded = jwt.verify(token, accessSecret);
-              targetUser = {
-                id: decoded.id,
-                name: decoded.name,
-                role: decoded.role,
-                baseRole: decoded.baseRole || decoded.role,
-              };
-            }
-          } catch (e) {
-            if (role) {
-              targetUser = { id: userId || 0, name: name || 'User', role, baseRole: role };
-            }
-          }
-        } else if (role) {
-          targetUser = { id: userId || 0, name: name || 'User', role, baseRole: role };
+        const { token } = data || {};
+        if (!token || token === 'guest') {
+          return;
+        }
+        const decoded = jwt.verify(token, accessSecret);
+        const targetUser = {
+          id: decoded.id,
+          name: decoded.name,
+          role: decoded.role,
+          baseRole: decoded.baseRole || decoded.role,
+        };
+
+        for (const room of socket.rooms) {
+          if (room !== socket.id) socket.leave(room);
         }
 
-        if (targetUser) {
-          user = targetUser;
-          socket.user = targetUser;
-          joinUserRooms(socket, targetUser);
-          console.log(`[Socket] 🔑 Socket ${socket.id} dynamically identified as ${targetUser.name} (${targetUser.role})`);
-        }
+        user = targetUser;
+        socket.user = targetUser;
+        joinUserRooms(socket, targetUser);
+        console.log(`[Socket] 🔑 Socket ${socket.id} verified as ${targetUser.name} (${targetUser.role})`);
       } catch (err) {
-        console.warn('[Socket] auth:identify error:', err.message);
+        console.warn('[Socket] auth:identify rejected:', err.message);
       }
     });
 

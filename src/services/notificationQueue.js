@@ -15,17 +15,19 @@ async function enqueueNotification({
   title,
   message,
   payload = {},
-  maxAttempts = 3,
+  maxAttempts = 2,
   nextRetryDelaySec = 0,
+  initialStatus = 'pending',
 }) {
   const jsonPayload = payload ? (typeof payload === 'string' ? payload : JSON.stringify(payload)) : null;
+  const startAttempts = initialStatus === 'delivered' ? 1 : 0;
 
   const [res] = await pool.query(
     `INSERT INTO notification_queue_app (
        lot_number, event_id, user_id, target_role, title, message, payload,
        status, attempts, max_attempts, next_retry_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, DATE_ADD(NOW(), INTERVAL ? SECOND))`,
-    [lotNumber, eventId, userId, targetRole, title, message, jsonPayload, maxAttempts, nextRetryDelaySec]
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? SECOND))`,
+    [lotNumber, eventId, userId, targetRole, title, message, jsonPayload, initialStatus, startAttempts, maxAttempts, nextRetryDelaySec]
   );
 
   const queueId = res.insertId;
@@ -221,6 +223,8 @@ async function checkAndTriggerEscalations(slaMinutes = 15, forceSendPush = sendP
           targetRole: backup.role,
           title: escalationTitle,
           message: escalationMsg,
+          maxAttempts: 1,
+          initialStatus: 'delivered',
           payload: {
             escalation: true,
             originalQueueId: item.id,

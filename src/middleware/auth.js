@@ -8,15 +8,6 @@ function authenticate(req, res, next) {
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
   if (!token) return next(new AppError(401, 'Missing token', 'unauthorized'));
 
-  // Support demo preview tokens
-  if (token.startsWith('demo_')) {
-    let role = 'admin';
-    if (token.includes('gate')) role = 'gate';
-    else if (token.includes('supervisor')) role = 'supervisor';
-    req.user = { id: 1, role, name: `${role.toUpperCase()} Demo`, baseRole: role };
-    return next();
-  }
-
   try {
     const p = jwt.verify(token, accessSecret);
     req.user = { id: p.id, role: p.role, name: p.name, baseRole: p.baseRole || p.role };
