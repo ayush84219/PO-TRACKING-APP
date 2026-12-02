@@ -9,6 +9,114 @@ let watcherTimer = null;
 let isChecking = false;
 
 /**
+ * Get today's YYYY-MM-DD string in IST (Asia/Kolkata)
+ */
+function getTodayIstDateStr() {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }); // YYYY-MM-DD
+}
+
+/**
+ * Parse PO / Zip / Doori date string (supports DD/MM/YYYY [HH:mm], YYYY-MM-DD, ISO) into YYYY-MM-DD
+ */
+function parseOrderDateYmd(rawDate) {
+  if (!rawDate) return null;
+  const s = String(rawDate).trim();
+  // DD/MM/YYYY or DD/MM/YYYY HH:mm
+  const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (dmy) {
+    const dd = dmy[1].padStart(2, '0');
+    const mm = dmy[2].padStart(2, '0');
+    const yyyy = dmy[3];
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  // YYYY-MM-DD...
+  const ymd = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (ymd) {
+    return `${ymd[1]}-${ymd[2].padStart(2, '0')}-${ymd[3].padStart(2, '0')}`;
+  }
+  const d = new Date(s);
+  if (!isNaN(d.getTime())) {
+    return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  }
+  return null;
+}
+
+/**
+ * Mark all historical PO/Zip/Doori rows from before today as already notified
+ * so poWatcher never spams old orders when starting up or adding new users.
+ */
+async function seedHistoricalOrdersAsNotified() {
+  const todayYmd = getTodayIstDateStr();
+  try {
+    const [oldPos] = await pool.query(
+      `SELECT poNumber, vendorName, COALESCE(supervisorName, supervisor_name, '') AS sup, date
+       FROM purchase_orders
+       WHERE poNumber IS NOT NULL AND poNumber NOT IN (SELECT po_number FROM notified_po_app WHERE po_number IS NOT NULL)`
+    );
+    const oldPoVals = oldPos
+      .filter((r) => {
+        const ymd = parseOrderDateYmd(r.date);
+        return !ymd || ymd < todayYmd;
+      })
+      .map((r) => [String(r.poNumber).trim().toUpperCase(), r.vendorName || 'Supplier', r.sup || '']);
+
+    if (oldPoVals.length > 0) {
+      await pool.query(
+        `INSERT IGNORE INTO notified_po_app (po_number, vendor_name, supervisor_name) VALUES ?`,
+        [oldPoVals]
+      );
+    }
+
+    const [oldZips] = await pool.query(
+      `SELECT COALESCE(NULLIF(TRIM(po_number), ''), CONCAT('ZIP-', Lot_Number)) AS poNum,
+              Supplier_Name, Supervisor, Issue_Date
+       FROM zip
+       WHERE COALESCE(NULLIF(TRIM(po_number), ''), CONCAT('ZIP-', Lot_Number)) NOT IN (SELECT po_number FROM notified_po_app WHERE po_number IS NOT NULL)`
+    );
+    const oldZipVals = oldZips
+      .filter((r) => {
+        const ymd = parseOrderDateYmd(r.Issue_Date);
+        return !ymd || ymd < todayYmd;
+      })
+      .map((r) => [String(r.poNum).trim().toUpperCase(), r.Supplier_Name || 'Supplier', r.Supervisor || '']);
+
+    if (oldZipVals.length > 0) {
+      await pool.query(
+        `INSERT IGNORE INTO notified_po_app (po_number, vendor_name, supervisor_name) VALUES ?`,
+        [oldZipVals]
+      );
+    }
+
+    const [oldDooris] = await pool.query(
+      `SELECT COALESCE(NULLIF(TRIM(po_number), ''), CONCAT('DORI-', Lot_Number)) AS poNum,
+              Supplier_Name, Supervisor, Issue_Date
+       FROM doori
+       WHERE COALESCE(NULLIF(TRIM(po_number), ''), CONCAT('DORI-', Lot_Number)) NOT IN (SELECT po_number FROM notified_po_app WHERE po_number IS NOT NULL)`
+    );
+    const oldDooriVals = oldDooris
+      .filter((r) => {
+        const ymd = parseOrderDateYmd(r.Issue_Date);
+        return !ymd || ymd < todayYmd;
+      })
+      .map((r) => [String(r.poNum).trim().toUpperCase(), r.Supplier_Name || 'Supplier', r.Supervisor || '']);
+
+    if (oldDooriVals.length > 0) {
+      await pool.query(
+        `INSERT IGNORE INTO notified_po_app (po_number, vendor_name, supervisor_name) VALUES ?`,
+        [oldDooriVals]
+      );
+    }
+
+    const totalSeeded = oldPoVals.length + oldZipVals.length + oldDooriVals.length;
+    if (totalSeeded > 0) {
+      console.log(`[POWatcher] 🧹 Marked ${totalSeeded} historical PO/Zip/Doori orders (< ${todayYmd}) as baseline notified.`);
+    }
+  } catch (err) {
+    console.warn('[POWatcher] Historical baseline seed warning:', err.message);
+  }
+}
+
+/**
  * Check for newly generated POs in purchase_orders and dispatch notifications to ALL PANELS:
  * - Gate Security (gate)
  * - Store Department (store)
@@ -32,7 +140,7 @@ async function checkNewPurchaseOrders() {
         FROM purchase_orders p
         WHERE p.poNumber NOT IN (SELECT po_number FROM notified_po_app WHERE po_number IS NOT NULL)
           AND (p.status IS NULL OR LOWER(p.status) NOT LIKE '%cancel%')
-        ORDER BY p.id ASC
+        ORDER BY p.id DESC
         LIMIT 10
       `);
       newPOs = rows;
@@ -51,7 +159,7 @@ async function checkNewPurchaseOrders() {
         FROM zip z
         WHERE COALESCE(NULLIF(TRIM(z.po_number), ''), CONCAT('ZIP-', z.Lot_Number)) NOT IN (SELECT po_number FROM notified_po_app WHERE po_number IS NOT NULL)
           AND (z.status IS NULL OR LOWER(z.status) NOT LIKE '%cancel%')
-        ORDER BY z.id ASC
+        ORDER BY z.id DESC
         LIMIT 5
       `);
       if (zipRows && zipRows.length) newPOs.push(...zipRows);
@@ -70,7 +178,7 @@ async function checkNewPurchaseOrders() {
         FROM doori d
         WHERE COALESCE(NULLIF(TRIM(d.po_number), ''), CONCAT('DORI-', d.Lot_Number)) NOT IN (SELECT po_number FROM notified_po_app WHERE po_number IS NOT NULL)
           AND (d.status IS NULL OR LOWER(d.status) NOT LIKE '%cancel%')
-        ORDER BY d.id ASC
+        ORDER BY d.id DESC
         LIMIT 5
       `);
       if (dooriRows && dooriRows.length) newPOs.push(...dooriRows);
@@ -88,6 +196,8 @@ async function checkNewPurchaseOrders() {
     const supervisors = allUsers.filter(u => u.role === 'supervisor' || u.base_role === 'supervisor');
     const defaultSupName = supervisors.length > 0 ? supervisors[0].name : 'Amit Kumar (Warehouse A)';
 
+    const todayYmd = getTodayIstDateStr();
+
     for (const po of newPOs) {
       const rawNum = String(po.po_number || po.id || '').trim();
       const cleanDigits = rawNum.replace(/[^0-9]/g, '') || rawNum;
@@ -96,6 +206,15 @@ async function checkNewPurchaseOrders() {
         formattedPo = rawNum.startsWith('ZIP-') ? rawNum : `ZIP-${cleanDigits}`;
       } else if (po.po_type === 'DORI') {
         formattedPo = (rawNum.startsWith('DORI-') || rawNum.startsWith('DOORI-')) ? rawNum : `DORI-${cleanDigits}`;
+      }
+
+      const orderYmd = parseOrderDateYmd(po.date);
+      if (!orderYmd || orderYmd < todayYmd) {
+        await pool.query(
+          `INSERT IGNORE INTO notified_po_app (po_number, vendor_name, supervisor_name) VALUES (?, ?, ?)`,
+          [formattedPo, po.vendor_name || 'Supplier', po.supervisor || '']
+        ).catch(() => {});
+        continue;
       }
 
       const vendor = po.vendor_name || (po.po_type === 'ZIP' ? 'Zip Supplier' : (po.po_type === 'DORI' ? 'Doori Supplier' : 'Vendor'));
@@ -312,9 +431,10 @@ async function checkNewPurchaseOrders() {
  */
 function startPoWatcher(intervalMs = 45000) {
   if (watcherTimer) return;
-  // Run first check 3 seconds after startup
-  setTimeout(() => {
-    checkNewPurchaseOrders();
+  // Seed historical orders before first check so old POs never spam
+  setTimeout(async () => {
+    await seedHistoricalOrdersAsNotified();
+    await checkNewPurchaseOrders();
   }, 3000);
   watcherTimer = setInterval(checkNewPurchaseOrders, intervalMs);
   console.log(`[POWatcher] Background watcher started (check interval: ${intervalMs}ms).`);
@@ -335,4 +455,5 @@ module.exports = {
   startPoWatcher,
   stopPoWatcher,
   checkNewPurchaseOrders,
+  seedHistoricalOrdersAsNotified,
 };
