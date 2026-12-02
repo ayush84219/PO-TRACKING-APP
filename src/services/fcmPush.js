@@ -151,16 +151,37 @@ async function registerFcmToken(userId, token, platform = 'android', deviceName 
 }
 
 /**
- * Retrieve registered push tokens for a list of user IDs (newest/freshest first)
+ * Unregister / remove push token(s) on logout so logged-out devices never receive alarms or notifications.
+ */
+async function unregisterFcmToken(userId, token = null) {
+  if (!userId && !token) return false;
+  try {
+    if (token && userId) {
+      await pool.query('DELETE FROM fcm_tokens_app WHERE user_id = ? AND token = ?', [userId, String(token).trim()]);
+    } else if (token) {
+      await pool.query('DELETE FROM fcm_tokens_app WHERE token = ?', [String(token).trim()]);
+    } else if (userId) {
+      await pool.query('DELETE FROM fcm_tokens_app WHERE user_id = ?', [userId]);
+    }
+    return true;
+  } catch (err) {
+    console.warn('[FCM] Error unregistering token:', err.message);
+    return false;
+  }
+}
+
+/**
+ * Retrieve registered push tokens for a list of active user IDs (newest/freshest first)
  */
 async function getTokensForUsers(userIds) {
   if (!Array.isArray(userIds) || !userIds.length) return [];
   try {
     const [rows] = await pool.query(
-      `SELECT token, platform, user_id AS userId
-       FROM fcm_tokens_app
-       WHERE user_id IN (?) AND token IS NOT NULL AND token != ''
-       ORDER BY updated_at DESC, id DESC`,
+      `SELECT f.token, f.platform, f.user_id AS userId
+       FROM fcm_tokens_app f
+       INNER JOIN user_app u ON u.id = f.user_id AND u.is_active = 1
+       WHERE f.user_id IN (?) AND f.token IS NOT NULL AND f.token != ''
+       ORDER BY f.updated_at DESC, f.id DESC`,
       [userIds]
     );
     return rows;
@@ -372,6 +393,7 @@ function isFirebaseReady() {
 
 module.exports = {
   registerFcmToken,
+  unregisterFcmToken,
   getTokensForUsers,
   sendFcmPush,
   isFirebaseReady,

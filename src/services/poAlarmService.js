@@ -597,29 +597,28 @@ async function sendTestPoAlarm(userId, userName = 'Tester') {
   // 1. Send direct FCM push to user
   const pushRes = await sendFcmPush([userId], title, body, payload);
 
-  // 2. Broadcast via Socket.IO directly to user
-  const io = getIO();
-  if (io) {
-    io.emit('po:alarm', {
-      eventId,
-      eventType: 'PO_ALARM',
-      isEmergencyAlarm: true,
-      billNumber: testPoNumber,
-      poNumber: testPoNumber,
-      lotNo: testLotNo,
-      lotNumber: testLotNo,
-      supplierName: displaySupplier,
-      vendorName: displaySupplier,
-      receivedTime: displayTime,
-      designName: 'Sample Goods',
-      materialDetails: `Lot No: ${testLotNo} • Industrial Test Materials (500 PCS)`,
-      source: 'Test Trigger',
-      title,
-      message: body,
-      status: 'SENT',
-      timestamp: nowIso,
-    });
-  }
+  // 2. Send via Socket.IO ONLY to the targeted user
+  emitToUsers([userId], 'po:alarm', {
+    eventId,
+    eventType: 'PO_ALARM',
+    isEmergencyAlarm: true,
+    targetUserId: userId,
+    targetUserIds: [userId],
+    billNumber: testPoNumber,
+    poNumber: testPoNumber,
+    lotNo: testLotNo,
+    lotNumber: testLotNo,
+    supplierName: displaySupplier,
+    vendorName: displaySupplier,
+    receivedTime: displayTime,
+    designName: 'Sample Goods',
+    materialDetails: `Lot No: ${testLotNo} • Industrial Test Materials (500 PCS)`,
+    source: 'Test Trigger',
+    title,
+    message: body,
+    status: 'SENT',
+    timestamp: nowIso,
+  });
 
   return {
     ok: true,

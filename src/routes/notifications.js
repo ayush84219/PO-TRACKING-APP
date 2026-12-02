@@ -110,7 +110,11 @@ router.post('/', wrap(async (req, res) => {
     };
     if (role === 'supervisor') io.to('supervisor-notifications').emit('new_notification', payload);
     else if (role === 'store') io.to('store-notifications').emit('new_notification', payload);
-    else io.emit('new_notification', payload);
+    else if (targetUsers.length) {
+      targetUsers.forEach((u) => {
+        io.to(`user:${u.id}`).emit('new_notification', { ...payload, targetUserId: u.id });
+      });
+    }
   }
 
   res.status(201).json({ ok: true, queuedCount: targetUsers.length });
@@ -673,6 +677,17 @@ router.post('/fcm-token', wrap(async (req, res) => {
   const { registerFcmToken } = require('../services/fcmPush');
   const ok = await registerFcmToken(req.user.id, token, platform || 'android', deviceName);
   res.json({ ok, token });
+}));
+
+/**
+ * POST /notifications/fcm-token/unregister
+ * Unregister device push token when user logs out so logged-out devices never receive alerts
+ */
+router.post('/fcm-token/unregister', wrap(async (req, res) => {
+  const { token } = req.body || {};
+  const { unregisterFcmToken } = require('../services/fcmPush');
+  const ok = await unregisterFcmToken(req.user.id, token || null);
+  res.json({ ok });
 }));
 
 // ============================================================================

@@ -67,7 +67,12 @@ router.post('/refresh', wrap(async (req, res) => {
 
 router.post('/logout', wrap(async (req, res) => {
   const t = req.body && req.body.refreshToken;
+  const fcmToken = req.body && req.body.fcmToken;
   if (t) await pool.query('UPDATE refresh_tokens_app SET revoked = 1 WHERE token_hash = ?', [sha(t)]);
+  if (fcmToken) {
+    const { unregisterFcmToken } = require('../services/fcmPush');
+    await unregisterFcmToken(null, fcmToken).catch(() => {});
+  }
   res.json({ ok: true });
 }));
 
