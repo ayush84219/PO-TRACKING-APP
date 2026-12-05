@@ -90,7 +90,7 @@ async function syncScanToGoogleScript({
   });
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
+  const timer = setTimeout(() => controller.abort(), 30000);
 
   try {
     const targetUrl = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${qs.toString()}`;
