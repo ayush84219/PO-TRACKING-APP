@@ -3,12 +3,15 @@
  * Updates PO, RGP, Zip, and Dori Google Sheets on Gate, Store, and Supervisor scans.
  */
 
+const DEFAULT_PO_SCRIPT_URL =
+  'https://script.google.com/macros/s/AKfycbzSVEY6NBYWHz5NiY2QPCmiMSyoTzkAd0GO9xx6gzifpo0bbKoLrrchXancPhsKjfbLDw/exec';
+
 function getScriptUrlForDocType(docType) {
   const t = String(docType || '').toUpperCase();
   if (t === 'RGP') return (process.env.RGP_GOOGLE_SCRIPT_URL || '').trim();
   if (t === 'ZIP' || t === 'ZIP_PO') return (process.env.ZIP_GOOGLE_SCRIPT_URL || '').trim();
   if (t === 'DORI' || t === 'DORI_PO' || t === 'DOORI') return (process.env.DORI_GOOGLE_SCRIPT_URL || '').trim();
-  if (t === 'PO') return (process.env.PO_GOOGLE_SCRIPT_URL || '').trim();
+  if (t === 'PO') return (process.env.PO_GOOGLE_SCRIPT_URL || DEFAULT_PO_SCRIPT_URL).trim();
   return '';
 }
 
