@@ -1337,7 +1337,13 @@ function _handleAddSupplierMaster(p) {
 
 /***** UNIFIED MATERIALSCAN SYNC (RGP, ZIP, DORI, PO) *****/
 function _handleMaterialScanSync(e) {
-    const p = e.parameter || {};
+    let bodyJson = {};
+    try {
+        if (e.postData && e.postData.contents && String(e.postData.contents).trim().startsWith('{')) {
+            bodyJson = JSON.parse(e.postData.contents);
+        }
+    } catch (_) { }
+    const p = Object.assign({}, bodyJson, e.parameter || {});
     const docType = String(p.docType || 'PO').trim().toUpperCase();
     const docRef = String(p.rgp || p.po || '').trim().toUpperCase();
     const lotNo = String(p.lotNo || docRef).trim().toUpperCase();

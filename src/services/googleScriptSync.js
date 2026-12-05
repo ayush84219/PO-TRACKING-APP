@@ -57,30 +57,47 @@ async function syncScanToGoogleScript({
   const docRef = String(poNo || lotNo || '').trim();
   if (!docRef) return { skipped: true, reason: 'missing_doc_ref' };
 
-  const params = new URLSearchParams();
-  params.set('action', mapped.action);
-  params.set('do', 'submit');
-  params.set('format', 'json');
-  params.set('docType', String(docType || 'PO').toUpperCase());
-  params.set('scanStage', String(scanStage || '').toUpperCase());
-  params.set('po', docRef);
-  params.set('rgp', docRef);
-  params.set('lotNo', String(lotNo || docRef));
-  params.set('stage', mapped.stageLabel);
-  params.set('name', String(scannedByName || 'Staff').trim());
-  params.set('status', status === 'completed' ? 'Received' : 'Half Received');
-  params.set('note', String(note || ''));
-  params.set('userAgent', 'MaterialScanApp');
+  const bodyPayload = {
+    action: mapped.action,
+    do: 'submit',
+    format: 'json',
+    docType: String(docType || 'PO').toUpperCase(),
+    scanStage: String(scanStage || '').toUpperCase(),
+    po: docRef,
+    rgp: docRef,
+    lotNo: String(lotNo || docRef),
+    stage: mapped.stageLabel,
+    name: String(scannedByName || 'Staff').trim(),
+    status: status === 'completed' ? 'Received' : 'Half Received',
+    note: String(note || ''),
+    userAgent: 'MaterialScanApp',
+  };
+
+  const qs = new URLSearchParams({
+    action: bodyPayload.action,
+    do: 'submit',
+    format: 'json',
+    docType: bodyPayload.docType,
+    scanStage: bodyPayload.scanStage,
+    po: bodyPayload.po,
+    rgp: bodyPayload.rgp,
+    lotNo: bodyPayload.lotNo,
+    stage: bodyPayload.stage,
+    name: bodyPayload.name,
+    status: bodyPayload.status,
+    note: bodyPayload.note,
+    userAgent: bodyPayload.userAgent,
+  });
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
 
   try {
-    const targetUrl = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}action=${encodeURIComponent(mapped.action)}&do=submit&format=json`;
+    const targetUrl = `${scriptUrl}${scriptUrl.includes('?') ? '&' : '?'}${qs.toString()}`;
     const res = await fetch(targetUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-      body: params.toString(),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyPayload),
       redirect: 'follow',
       signal: controller.signal,
     });
