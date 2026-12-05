@@ -1159,6 +1159,10 @@ function doGet(e) {
         const actionRaw = e.parameter.action || e.parameter.mode || '';
         const action = String(actionRaw).toLowerCase();
 
+        if (action === 'ping') {
+            return _json({ ok: true, version: 'UNIFIED_V2', sheets: ['PO', 'RGP', 'ZIP', 'DORI'] });
+        }
+
         if (action === 'gate') {
             const poNo = String(e.parameter.po || '').trim();
             if (!poNo) return _scaffold('<div class="card danger">⚠️ Missing PO number.</div>', 'PO');
