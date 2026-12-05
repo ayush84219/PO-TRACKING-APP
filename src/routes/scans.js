@@ -587,31 +587,55 @@ router.post('/', wrap(async (req, res) => {
     }
 
     // Sync Zip & old_zip table status
+    let resolvedSubLot = null;
     if (isZip) {
       const cleanZipNum = upperLot.replace(/^ZIP[-/]?/i, '');
       const cleanZipLot = cleanZipNum.replace(/^PO[-/]?/i, '');
       const nowDateStr = new Date().toISOString().slice(0, 10);
+
+      // Resolve true garment Lot_Number (e.g. ZIP-PO-0013 -> Lot_Number 62118) for old_zip & Google Sheet sync
+      try {
+        const [zRows] = await conn.query(
+          `SELECT Lot_Number FROM zip WHERE po_number IN (?, ?) OR Lot_Number IN (?, ?) LIMIT 1`,
+          [docLot, `ZIP-${cleanZipNum}`, cleanZipNum, cleanZipLot]
+        );
+        if (zRows.length && zRows[0].Lot_Number) resolvedSubLot = String(zRows[0].Lot_Number).trim();
+      } catch { }
+
+      const zipLotVariants = [...new Set([cleanZipLot, cleanZipNum, docLot, resolvedSubLot].filter(Boolean))];
       if (isGateScan) {
         await conn.query(
           `UPDATE zip SET Gate_Entry_Person = ?, Gate_Entry_Date = NOW(), status = 'At Gate'
-           WHERE po_number IN (?, ?) OR Lot_Number IN (?, ?)`,
-          [me.name || 'Gate Security', docLot, `ZIP-${cleanZipNum}`, cleanZipNum, docLot]
+           WHERE po_number IN (?, ?) OR Lot_Number IN (?)`,
+          [me.name || 'Gate Security', docLot, `ZIP-${cleanZipNum}`, zipLotVariants]
         ).catch(() => { });
         await conn.query(
           `UPDATE old_zip SET Gate_Entry_Person = ?, Gate_Entry_Date = ?
-           WHERE Lot_Number IN (?, ?, ?)`,
-          [me.name || 'Gate Security', nowDateStr, cleanZipLot, cleanZipNum, docLot]
+           WHERE Lot_Number IN (?)`,
+          [me.name || 'Gate Security', nowDateStr, zipLotVariants]
+        ).catch(() => { });
+      } else if (isStoreScan) {
+        await conn.query(
+          `UPDATE zip SET status = 'In Store', Material_Entry_Date = ?
+           WHERE po_number IN (?, ?) OR Lot_Number IN (?)`,
+          [nowDateStr, docLot, `ZIP-${cleanZipNum}`, zipLotVariants]
+        ).catch(() => { });
+        await conn.query(
+          `UPDATE old_zip SET Material_Entry_Date = ?
+           WHERE Lot_Number IN (?)`,
+          [nowDateStr, zipLotVariants]
         ).catch(() => { });
       } else if (isSupervisorScan) {
+        const zipStatus = status === 'completed' ? 'Received' : 'Half Received';
         await conn.query(
-          `UPDATE zip SET Material_Received_By = ?, Material_Received_Date = NOW(), status = 'Received'
-           WHERE po_number IN (?, ?) OR Lot_Number IN (?, ?)`,
-          [me.name || 'Supervisor', docLot, `ZIP-${cleanZipNum}`, cleanZipNum, docLot]
+          `UPDATE zip SET Material_Received_By = ?, Material_Received_Date = NOW(), status = ?
+           WHERE po_number IN (?, ?) OR Lot_Number IN (?)`,
+          [me.name || 'Supervisor', zipStatus, docLot, `ZIP-${cleanZipNum}`, zipLotVariants]
         ).catch(() => { });
         await conn.query(
           `UPDATE old_zip SET Material_Received_By = ?, Material_Received_Date = ?
-           WHERE Lot_Number IN (?, ?, ?)`,
-          [me.name || 'Supervisor', nowDateStr, cleanZipLot, cleanZipNum, docLot]
+           WHERE Lot_Number IN (?)`,
+          [me.name || 'Supervisor', nowDateStr, zipLotVariants]
         ).catch(() => { });
       }
     }
@@ -621,27 +645,50 @@ router.post('/', wrap(async (req, res) => {
       const cleanDooriNum = upperLot.replace(/^(DOORI|DORI)[-/]?/i, '');
       const cleanDooriLot = cleanDooriNum.replace(/^PO[-/]?/i, '');
       const nowDateStr = new Date().toISOString().slice(0, 10);
+
+      // Resolve true garment Lot_Number (e.g. DORI-PO-15002 -> Lot_Number 62118) for old_doori & Google Sheet sync
+      try {
+        const [dRows] = await conn.query(
+          `SELECT Lot_Number FROM doori WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?, ?) LIMIT 1`,
+          [docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, cleanDooriNum, cleanDooriLot]
+        );
+        if (dRows.length && dRows[0].Lot_Number) resolvedSubLot = String(dRows[0].Lot_Number).trim();
+      } catch { }
+
+      const dooriLotVariants = [...new Set([cleanDooriLot, cleanDooriNum, docLot, resolvedSubLot].filter(Boolean))];
       if (isGateScan) {
         await conn.query(
           `UPDATE doori SET Gate_Entry_Person = ?, Gate_Entry_Date = NOW(), status = 'At Gate'
-           WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?, ?)`,
-          [me.name || 'Gate Security', docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, cleanDooriNum, docLot]
+           WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?)`,
+          [me.name || 'Gate Security', docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, dooriLotVariants]
         ).catch(() => { });
         await conn.query(
           `UPDATE old_doori SET Gate_Entry_Person = ?, Gate_Entry_Date = ?
-           WHERE Lot_Number IN (?, ?, ?)`,
-          [me.name || 'Gate Security', nowDateStr, cleanDooriLot, cleanDooriNum, docLot]
+           WHERE Lot_Number IN (?)`,
+          [me.name || 'Gate Security', nowDateStr, dooriLotVariants]
+        ).catch(() => { });
+      } else if (isStoreScan) {
+        await conn.query(
+          `UPDATE doori SET status = 'In Store', Material_Entry_Date = ?
+           WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?)`,
+          [nowDateStr, docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, dooriLotVariants]
+        ).catch(() => { });
+        await conn.query(
+          `UPDATE old_doori SET Material_Entry_Date = ?
+           WHERE Lot_Number IN (?)`,
+          [nowDateStr, dooriLotVariants]
         ).catch(() => { });
       } else if (isSupervisorScan) {
+        const dooriStatus = status === 'completed' ? 'Received' : 'Half Received';
         await conn.query(
-          `UPDATE doori SET Material_Received_By = ?, Material_Received_Date = NOW(), status = 'Received'
-           WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?, ?)`,
-          [me.name || 'Supervisor', docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, cleanDooriNum, docLot]
+          `UPDATE doori SET Material_Received_By = ?, Material_Received_Date = NOW(), status = ?
+           WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?)`,
+          [me.name || 'Supervisor', dooriStatus, docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, dooriLotVariants]
         ).catch(() => { });
         await conn.query(
           `UPDATE old_doori SET Material_Received_By = ?, Material_Received_Date = ?
-           WHERE Lot_Number IN (?, ?, ?)`,
-          [me.name || 'Supervisor', nowDateStr, cleanDooriLot, cleanDooriNum, docLot]
+           WHERE Lot_Number IN (?)`,
+          [me.name || 'Supervisor', nowDateStr, dooriLotVariants]
         ).catch(() => { });
       }
     }
@@ -724,7 +771,7 @@ router.post('/', wrap(async (req, res) => {
       syncScanToGoogleScript({
         docType: scriptDocType,
         poNo: docLot,
-        lotNo: lotNumberDisplay || docLot,
+        lotNo: resolvedSubLot || lotNumberDisplay || docLot,
         scanStage: resolvedScriptStage,
         scannedByName: me.name || 'Staff',
         status,

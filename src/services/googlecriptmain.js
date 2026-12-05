@@ -1443,8 +1443,23 @@ function _handleMaterialScanSync(e, bodyObj) {
         const hdrs = data[0].map(h => String(h || '').trim());
         const ixPo = hdrs.indexOf('po_number');
         const ixLot = hdrs.indexOf('Lot Number');
+        let ixStatus = hdrs.indexOf('Status');
+        if (ixStatus < 0) ixStatus = hdrs.indexOf('status');
+        if (ixStatus < 0) {
+            ixStatus = hdrs.length;
+            sh.getRange(1, ixStatus + 1).setValue('Status');
+            hdrs.push('Status');
+        }
+
         const cleanLot = lotNo.replace(/^(ZIP|DORI|DOORI)[-/]?/i, '').replace(/^PO[-/]?/i, '');
         const cleanDoc = docRef.replace(/^(ZIP|DORI|DOORI)[-/]?/i, '').replace(/^PO[-/]?/i, '');
+
+        let nextStatus = 'Open';
+        if (scanStage === 'GATE_IN' || scanStage === 'GATE_INWARD') nextStatus = 'At Gate';
+        else if (scanStage === 'STORE_INWARD') nextStatus = 'In Store';
+        else if (scanStage === 'SUPERVISOR_PICKUP' || scanStage === 'SUPERVISOR_INWARD') {
+            nextStatus = (statusParam === 'Half Received') ? 'Half Received' : 'Received';
+        }
 
         let updatedRows = 0;
         const setCol = (rIdx, colName, val) => {
@@ -1469,10 +1484,11 @@ function _handleMaterialScanSync(e, bodyObj) {
                     setCol(rIdx, 'Material Received By', name);
                     setCol(rIdx, 'Material Received Date', today);
                 }
+                sh.getRange(rIdx, ixStatus + 1).setValue(nextStatus);
                 updatedRows++;
             }
         }
-        return _json({ ok: true, docType, docRef, updatedRows });
+        return _json({ ok: true, docType, docRef, status: nextStatus, updatedRows });
     }
 
     if (docType === 'PO') {
