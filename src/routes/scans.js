@@ -15,6 +15,7 @@ const {
 const { binarySearchService } = require('../services/binarySearchService');
 const { getUsersByRole, resolveSupervisorUsers, isSupervisorNameMatch, resolveLotSupervisor } = require('../services/userDirectory');
 const { upsertScannerDetail } = require('../services/scannerDetailsService');
+const { syncPoScanToGoogleScript } = require('../services/googleScriptSync');
 
 router.use(authenticate);
 
@@ -645,6 +646,22 @@ router.post('/', wrap(async (req, res) => {
 
     await conn.commit();
     binarySearchService.notifyDataUpdated();
+
+    // Non-blocking sync of PO Gate / Store / Supervisor scans to Google Apps Script (PO_Main & PO_Logs)
+    if (!isRgp && !isZip && !isDoori && isPoPattern) {
+      const gsStage = scanStage || (
+        isGateScan ? 'GATE_INWARD' : (isStoreScan ? 'STORE_INWARD' : (isSupervisorScan ? 'SUPERVISOR_PICKUP' : null))
+      );
+      if (gsStage) {
+        syncPoScanToGoogleScript({
+          poNumber: docLot,
+          scanStage: gsStage,
+          scannerName: me.name || 'Staff',
+          status,
+          note: note || defaultNote || '',
+        }).catch(() => { });
+      }
+    }
 
     // =========================================================================
     // 6. AUDIT LOG & NOTIFICATIONS
