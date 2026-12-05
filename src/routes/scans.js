@@ -15,7 +15,7 @@ const {
 const { binarySearchService } = require('../services/binarySearchService');
 const { getUsersByRole, resolveSupervisorUsers, isSupervisorNameMatch, resolveLotSupervisor } = require('../services/userDirectory');
 const { upsertScannerDetail } = require('../services/scannerDetailsService');
-const { syncPoScanToGoogleScript } = require('../services/googleScriptSync');
+const { syncScanToGoogleScript } = require('../services/googleScriptSync');
 
 router.use(authenticate);
 
@@ -541,7 +541,7 @@ router.post('/', wrap(async (req, res) => {
         [poStatus, cleanPo, rawPo]
       ).catch(() => { });
 
-      // Update purchase_orders scanner columns (gate_scanned, store_scanned, material_scanned) & status
+      // Update purchase_orders & old_purchase_orders scanner columns & status
       const nowStr = new Date().toISOString();
       const scannerName = me.name || 'Staff';
       if (isSupervisorScan) {
@@ -551,12 +551,24 @@ router.post('/', wrap(async (req, res) => {
            WHERE (poNumber = ? OR poNumber = ?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
           [poStatus, scannerName, nowStr, cleanPo, rawPo]
         ).catch(() => { });
+        await conn.query(
+          `UPDATE old_purchase_orders
+           SET status = ?, received_at = ?, supervisor = COALESCE(NULLIF(TRIM(supervisor), ''), ?), updated_at = ?
+           WHERE (po_number = ? OR po_number = ?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
+          [poStatus, nowStr, scannerName, nowStr, cleanPo, rawPo]
+        ).catch(() => { });
       } else if (isStoreScan) {
         await conn.query(
           `UPDATE purchase_orders
            SET status = ?, store_scanned = ?, store_scanned_at = ?
            WHERE (poNumber = ? OR poNumber = ?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
           [poStatus, scannerName, nowStr, cleanPo, rawPo]
+        ).catch(() => { });
+        await conn.query(
+          `UPDATE old_purchase_orders
+           SET status = ?, updated_at = ?
+           WHERE (po_number = ? OR po_number = ?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
+          [poStatus, nowStr, cleanPo, rawPo]
         ).catch(() => { });
       } else if (isGateScan) {
         await conn.query(
@@ -565,17 +577,30 @@ router.post('/', wrap(async (req, res) => {
            WHERE (poNumber = ? OR poNumber = ?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
           [poStatus, scannerName, nowStr, cleanPo, rawPo]
         ).catch(() => { });
+        await conn.query(
+          `UPDATE old_purchase_orders
+           SET status = ?, gate_in_at = ?, updated_at = ?
+           WHERE (po_number = ? OR po_number = ?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
+          [poStatus, nowStr, nowStr, cleanPo, rawPo]
+        ).catch(() => { });
       }
     }
 
-    // Sync Zip table status
+    // Sync Zip & old_zip table status
     if (isZip) {
       const cleanZipNum = upperLot.replace(/^ZIP[-/]?/i, '');
+      const cleanZipLot = cleanZipNum.replace(/^PO[-/]?/i, '');
+      const nowDateStr = new Date().toISOString().slice(0, 10);
       if (isGateScan) {
         await conn.query(
           `UPDATE zip SET Gate_Entry_Person = ?, Gate_Entry_Date = NOW(), status = 'At Gate'
            WHERE po_number IN (?, ?) OR Lot_Number IN (?, ?)`,
           [me.name || 'Gate Security', docLot, `ZIP-${cleanZipNum}`, cleanZipNum, docLot]
+        ).catch(() => { });
+        await conn.query(
+          `UPDATE old_zip SET Gate_Entry_Person = ?, Gate_Entry_Date = ?
+           WHERE Lot_Number IN (?, ?, ?)`,
+          [me.name || 'Gate Security', nowDateStr, cleanZipLot, cleanZipNum, docLot]
         ).catch(() => { });
       } else if (isSupervisorScan) {
         await conn.query(
@@ -583,23 +608,40 @@ router.post('/', wrap(async (req, res) => {
            WHERE po_number IN (?, ?) OR Lot_Number IN (?, ?)`,
           [me.name || 'Supervisor', docLot, `ZIP-${cleanZipNum}`, cleanZipNum, docLot]
         ).catch(() => { });
+        await conn.query(
+          `UPDATE old_zip SET Material_Received_By = ?, Material_Received_Date = ?
+           WHERE Lot_Number IN (?, ?, ?)`,
+          [me.name || 'Supervisor', nowDateStr, cleanZipLot, cleanZipNum, docLot]
+        ).catch(() => { });
       }
     }
 
-    // Sync Doori table status
+    // Sync Doori & old_doori table status
     if (isDoori) {
       const cleanDooriNum = upperLot.replace(/^(DOORI|DORI)[-/]?/i, '');
+      const cleanDooriLot = cleanDooriNum.replace(/^PO[-/]?/i, '');
+      const nowDateStr = new Date().toISOString().slice(0, 10);
       if (isGateScan) {
         await conn.query(
           `UPDATE doori SET Gate_Entry_Person = ?, Gate_Entry_Date = NOW(), status = 'At Gate'
            WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?, ?)`,
           [me.name || 'Gate Security', docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, cleanDooriNum, docLot]
         ).catch(() => { });
+        await conn.query(
+          `UPDATE old_doori SET Gate_Entry_Person = ?, Gate_Entry_Date = ?
+           WHERE Lot_Number IN (?, ?, ?)`,
+          [me.name || 'Gate Security', nowDateStr, cleanDooriLot, cleanDooriNum, docLot]
+        ).catch(() => { });
       } else if (isSupervisorScan) {
         await conn.query(
           `UPDATE doori SET Material_Received_By = ?, Material_Received_Date = NOW(), status = 'Received'
            WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?, ?)`,
           [me.name || 'Supervisor', docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, cleanDooriNum, docLot]
+        ).catch(() => { });
+        await conn.query(
+          `UPDATE old_doori SET Material_Received_By = ?, Material_Received_Date = ?
+           WHERE Lot_Number IN (?, ?, ?)`,
+          [me.name || 'Supervisor', nowDateStr, cleanDooriLot, cleanDooriNum, docLot]
         ).catch(() => { });
       }
     }
@@ -636,31 +678,58 @@ router.post('/', wrap(async (req, res) => {
         ).catch(() => { });
       }
 
-      await conn.query(
-        `UPDATE old_rgp
-         SET status = ?
-         WHERE rgp_no IN (?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
-        [rgpDbStatus, rgpVariants]
-      ).catch(() => { });
+      const nowIso = new Date().toISOString();
+      if (scanStage === 'GATE_OUT') {
+        await conn.query(
+          `UPDATE old_rgp
+           SET status = ?, gate_out_at = ?, gate_out_by = ?
+           WHERE rgp_no IN (?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
+          [rgpDbStatus, nowIso, me.name || 'Gate Officer', rgpVariants]
+        ).catch(() => { });
+      } else if (scanStage === 'GATE_IN') {
+        await conn.query(
+          `UPDATE old_rgp
+           SET status = ?, gate_in_at = ?, gate_in_by = ?
+           WHERE rgp_no IN (?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
+          [rgpDbStatus, nowIso, me.name || 'Gate Officer', rgpVariants]
+        ).catch(() => { });
+      } else if (scanStage === 'SUPERVISOR_INWARD' || scanStage === 'SUPERVISOR_PICKUP' || isSupervisorScan) {
+        await conn.query(
+          `UPDATE old_rgp
+           SET status = ?, return_date = ?
+           WHERE rgp_no IN (?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
+          [rgpDbStatus, nowIso.slice(0, 10), rgpVariants]
+        ).catch(() => { });
+      } else {
+        await conn.query(
+          `UPDATE old_rgp
+           SET status = ?
+           WHERE rgp_no IN (?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
+          [rgpDbStatus, rgpVariants]
+        ).catch(() => { });
+      }
     }
 
     await conn.commit();
     binarySearchService.notifyDataUpdated();
 
-    // Non-blocking sync of PO Gate / Store / Supervisor scans to Google Apps Script (PO_Main & PO_Logs)
-    if (!isRgp && !isZip && !isDoori && isPoPattern) {
-      const gsStage = scanStage || (
-        isGateScan ? 'GATE_INWARD' : (isStoreScan ? 'STORE_INWARD' : (isSupervisorScan ? 'SUPERVISOR_PICKUP' : null))
+    // Non-blocking background write-back to Google Apps Script (PO, RGP, Zip, Dori)
+    const scriptDocType = isRgp ? 'RGP' : (isDoori ? 'DORI' : (isZip ? 'ZIP' : (isPoPattern ? 'PO' : '')));
+    if (scriptDocType) {
+      const resolvedScriptStage = scanStage || (
+        isGateScan ? (isRgp ? 'GATE_IN' : 'GATE_INWARD') :
+          (isStoreScan ? 'STORE_INWARD' :
+            (isSupervisorScan ? (isRgp ? 'SUPERVISOR_INWARD' : 'SUPERVISOR_PICKUP') : ''))
       );
-      if (gsStage) {
-        syncPoScanToGoogleScript({
-          poNumber: docLot,
-          scanStage: gsStage,
-          scannerName: me.name || 'Staff',
-          status,
-          note: note || defaultNote || '',
-        }).catch(() => { });
-      }
+      syncScanToGoogleScript({
+        docType: scriptDocType,
+        poNo: docLot,
+        lotNo: lotNumberDisplay || docLot,
+        scanStage: resolvedScriptStage,
+        scannedByName: me.name || 'Staff',
+        status,
+        note: note || defaultNote || '',
+      }).catch(() => {});
     }
 
     // =========================================================================
