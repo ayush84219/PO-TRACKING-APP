@@ -1,5 +1,8 @@
-/***** CONFIG (PO only) *****/
-const SPREADSHEET_ID = '1hy43mDxXtGVq4jeMV_NxX25Q7tnX55NnplN7eqpT74k';
+/***** CONFIG (UNIFIED: PO + RGP + ZIP + DORI) *****/
+const SPREADSHEET_ID      = '1hy43mDxXtGVq4jeMV_NxX25Q7tnX55NnplN7eqpT74k';
+const RGP_SPREADSHEET_ID  = '1BZ-ufmxeqa9XdU-jkuIgeNxHvhnYKjWj4UpnI3bHJKo';
+const DORI_SPREADSHEET_ID = '1LjwZqU26F0xwL1tEyps8txsM1qS8LLUuE-sy_4CQK6k';
+const ZIP_SPREADSHEET_ID  = '16mifNw0WMIlnZ1XRHsuH_8kVUm_6Y1O3uVsoM-Hjppo';
 
 /** 👉 Over-Receiving notification recipients (edit me) **/
 const OVER_RECEIVE_EMAILS = [
@@ -114,9 +117,14 @@ function _generateReceiptId() { return 'REC-' + Utilities.formatDate(new Date(),
 function _findLastRowByPo(sh, headers, poNo) {
     const a = sh.getDataRange().getValues();
     const idx = _colIndex(headers, 'PO #') - 1;
+    const target = String(poNo).trim().toUpperCase();
+    const rawTarget = target.replace(/^PO[-/]?/i, '');
+    const prefixedTarget = 'PO-' + rawTarget;
     let row = -1;
     for (let i = 1; i < a.length; i++) {
-        if (String(a[i][idx]).trim().toUpperCase() === String(poNo).trim().toUpperCase()) {
+        const val = String(a[i][idx] || '').trim().toUpperCase();
+        const rawVal = val.replace(/^PO[-/]?/i, '');
+        if (val === target || val === prefixedTarget || (rawTarget && rawVal === rawTarget)) {
             row = i + 1;
         }
     }
@@ -636,12 +644,19 @@ function doPost(e) {
 
         const action = String(e.parameter.action || e.parameter.mode || '').toLowerCase();
         const doing = String(e.parameter.do || '').toLowerCase();
+        const docTypeParam = String(e.parameter.docType || '').toUpperCase();
 
-        // HTML form submissions
+        // Unified MaterialScan sync for RGP, ZIP, DORI (via URL params)
+        if (action === 'materialscan_sync' || docTypeParam === 'RGP' || docTypeParam === 'ZIP' || docTypeParam === 'DORI' || docTypeParam === 'ZIP_PO' || docTypeParam === 'DORI_PO') {
+            return _handleMaterialScanSync(e);
+        }
+
+        // HTML / JSON form submissions
         if (action === 'gate' && doing === 'submit') return _handlePoGateSubmit(e);
+        if (action === 'store' && doing === 'submit') return _handlePoStoreSubmit(e);
         if (action === 'receive' && doing === 'submit') return _handleEnhancedPoReceiveSubmit(e);
 
-        // ✅ ADD THIS: Handle material_received from React component
+        // ✅ Handle material_received from React component or MaterialScan app
         if (action === 'material_received' && doing === 'submit') return _handleMaterialReceived(e);
 
         // JSON payload from PurchaseOrderForm.jsx or MaterialScan backend → save to sheets
@@ -649,8 +664,11 @@ function doPost(e) {
         const p = JSON.parse(dataStr || '{}');
 
         if (p.action === 'materialscan_sync' || p.docType === 'RGP' || p.docType === 'ZIP' || p.docType === 'DORI' || p.docType === 'ZIP_PO' || p.docType === 'DORI_PO') {
-            return _handleMaterialScanSync(e);
+            return _handleMaterialScanSync(e, p);
         }
+        if (p.action === 'gate') return _handlePoGateSubmit(e, p);
+        if (p.action === 'store') return _handlePoStoreSubmit(e, p);
+        if (p.action === 'material_received') return _handleMaterialReceived(e, p);
 
         // ✅ Handle Standardized Item & Department Master (PO_Item_Master)
         if (p.action === 'addSheet1Item' || p.action === 'addSheet1Department' || p.action === 'updateSheet1Item') {
@@ -776,19 +794,33 @@ function _appendOrUpdateByPo(sh, hdrs, poNo, rowVals) {
     }
 }
 
-/***** PO HTML HANDLERS *****/
-function _handlePoGateSubmit(e) {
-    const poNo = e.parameter.po;
-    const name = String(e.parameter.name || '').trim();
-    const lat = e.parameter.lat ? Number(e.parameter.lat) : '';
-    const lng = e.parameter.lng ? Number(e.parameter.lng) : '';
-    if (!poNo) return _scaffold('<div class="card danger">Missing PO number</div>', 'PO');
-    if (!name) return _scaffold('<div class="card danger">Name is required</div>', 'PO');
+/***** PO HTML & APP HANDLERS *****/
+function _mergeParams(e, bodyObj) {
+    let bodyJson = bodyObj || {};
+    if (!bodyObj) {
+        try {
+            if (e.postData && e.postData.contents && String(e.postData.contents).trim().startsWith('{')) {
+                bodyJson = JSON.parse(e.postData.contents);
+            }
+        } catch (_) { }
+    }
+    return Object.assign({}, bodyJson, (e && e.parameter) ? e.parameter : {});
+}
+
+function _handlePoGateSubmit(e, bodyObj) {
+    const p = _mergeParams(e, bodyObj);
+    const poNo = String(p.po || '').trim();
+    const name = String(p.name || '').trim();
+    const lat = p.lat ? Number(p.lat) : '';
+    const lng = p.lng ? Number(p.lng) : '';
+    const isJson = String(p.format || '').toLowerCase() === 'json';
+    if (!poNo) return isJson ? _json({ ok: false, error: 'Missing PO number' }) : _scaffold('<div class="card danger">Missing PO number</div>', 'PO');
+    if (!name) return isJson ? _json({ ok: false, error: 'Name is required' }) : _scaffold('<div class="card danger">Name is required</div>', 'PO');
 
     const sh = _poSheetMain();
     const hdrs = _poHeaders(sh);
     const row = _findLastRowByPo(sh, hdrs, poNo);
-    if (row === -1) return _scaffold(`<div class="card danger">PO not found: <b>${poNo}</b></div>`, 'PO');
+    if (row === -1) return isJson ? _json({ ok: false, error: 'PO not found: ' + poNo }) : _scaffold(`<div class="card danger">PO not found: <b>${poNo}</b></div>`, 'PO');
 
     const idxStatus = _colIndex(hdrs, 'Status');
     const idxGate = _colIndex(hdrs, 'Gate In At');
@@ -799,7 +831,11 @@ function _handlePoGateSubmit(e) {
     sh.getRange(row, idxGate).setValue(now);
     sh.getRange(row, idxUpd).setValue(now);
 
-    _poSheetLogs().appendRow([now, 'GATE IN', poNo, 'Gate In', name, lat, lng, '', String(e?.parameter?.['user-agent'] || '')]);
+    _poSheetLogs().appendRow([now, 'GATE IN', poNo, 'Gate In', name, lat, lng, String(p.note || ''), String(p.userAgent || p['user-agent'] || '')]);
+
+    if (isJson) {
+        return _json({ ok: true, docType: 'PO', poNumber: poNo, status: 'Gate In' });
+    }
 
     return _scaffold(`
     <div class="card ok">
@@ -808,6 +844,27 @@ function _handlePoGateSubmit(e) {
       <p class="muted">By: <b>${name}</b>${lat && lng ? ` • Location: ${lat.toFixed(5)}, ${lng.toFixed(5)}` : ''}</p>
     </div>
   `, 'PO');
+}
+
+function _handlePoStoreSubmit(e, bodyObj) {
+    const p = _mergeParams(e, bodyObj);
+    const poNo = String(p.po || '').trim();
+    const name = String(p.name || '').trim();
+    const userAgent = String(p.userAgent || p['user-agent'] || 'MaterialScanApp');
+    if (!poNo) return _json({ ok: false, error: 'Missing PO number' });
+    if (!name) return _json({ ok: false, error: 'Name is required' });
+
+    const sh = _poSheetMain();
+    const hdrs = _poHeaders(sh);
+    const row = _findLastRowByPo(sh, hdrs, poNo);
+    if (row === -1) return _json({ ok: false, error: 'PO not found: ' + poNo });
+
+    const now = _now();
+    sh.getRange(row, _colIndex(hdrs, 'Status')).setValue('In Store');
+    sh.getRange(row, _colIndex(hdrs, 'Updated At')).setValue(now);
+    _poSheetLogs().appendRow([now, 'STORE IN', poNo, 'In Store', name, '', '', String(p.note || 'Store inward scan'), userAgent]);
+
+    return _json({ ok: true, docType: 'PO', poNumber: poNo, status: 'In Store' });
 }
 
 /** ✅ ENHANCED: Handle line-wise receiving with detailed lot tracking */
@@ -1012,12 +1069,14 @@ function _handleEnhancedPoReceiveSubmit(e) {
 }
 
 /** ✅ NEW: Handle material received from React component */
-function _handleMaterialReceived(e) {
-    const poNo = e.parameter.po;
-    const name = String(e.parameter.name || '').trim();
-    const lat = e.parameter.lat ? Number(e.parameter.lat) : '';
-    const lng = e.parameter.lng ? Number(e.parameter.lng) : '';
-    const userAgent = String(e.parameter.userAgent || e.parameter['user-agent'] || '');
+function _handleMaterialReceived(e, bodyObj) {
+    const p = _mergeParams(e, bodyObj);
+    const poNo = String(p.po || '').trim();
+    const name = String(p.name || '').trim();
+    const lat = p.lat ? Number(p.lat) : '';
+    const lng = p.lng ? Number(p.lng) : '';
+    const userAgent = String(p.userAgent || p['user-agent'] || '');
+    const nextStatus = String(p.status || '').trim() === 'Half Received' ? 'Half Received' : 'Received';
 
     if (!poNo) return _json({ ok: false, error: 'Missing PO number' });
     if (!name) return _json({ ok: false, error: 'Name is required' });
@@ -1034,16 +1093,16 @@ function _handleMaterialReceived(e) {
     const idxRecv = _colIndex(hdrs, 'Received At');
     const idxUpd = _colIndex(hdrs, 'Updated At');
 
-    // Check if already received
+    // Check if already received when trying to close again
     const currentStatus = sh.getRange(row, idxStatus).getValue();
-    if (currentStatus === 'Received') {
+    if (currentStatus === 'Received' && nextStatus === 'Received' && String(p.format || '').toLowerCase() !== 'json') {
         return _json({ ok: false, error: `PO ${poNo} has already been marked as Received` });
     }
 
     const now = _now();
 
     // Update PO header
-    sh.getRange(row, idxStatus).setValue('Received');
+    sh.getRange(row, idxStatus).setValue(nextStatus);
     sh.getRange(row, idxRecv).setValue(now);
     sh.getRange(row, idxUpd).setValue(now);
 
@@ -1052,11 +1111,11 @@ function _handleMaterialReceived(e) {
         now,
         'RECEIVING',
         poNo,
-        'Received',
+        nextStatus,
         name,
         lat,
         lng,
-        'Material received via React component',
+        String(p.note || 'Material received via MaterialScan'),
         userAgent
     ]);
 
@@ -1303,4 +1362,124 @@ function _handleAddSupplierMaster(p) {
     const supplierCode = String(p.supplierCode || '').trim().toUpperCase() || ('SUP-' + String(maxSeq + 1).padStart(4, '0'));
     sh.appendRow([supplierCode, supplierName, _now()]);
     return _json({ ok: true, created: true, sheet: sh.getName(), supplierCode, supplierName });
+}
+
+/***** UNIFIED MATERIALSCAN SYNC (RGP, ZIP, DORI, PO) *****/
+function _handleMaterialScanSync(e, bodyObj) {
+    const p = _mergeParams(e, bodyObj);
+    const docType = String(p.docType || 'PO').trim().toUpperCase();
+    const docRef = String(p.rgp || p.po || '').trim().toUpperCase();
+    const lotNo = String(p.lotNo || docRef).trim().toUpperCase();
+    const scanStage = String(p.scanStage || '').trim().toUpperCase();
+    const name = String(p.name || 'Staff').trim();
+    const statusParam = String(p.status || 'Received').trim();
+    const note = String(p.note || '').trim();
+    const userAgent = String(p.userAgent || p['user-agent'] || 'MaterialScanApp');
+    const now = _now();
+    const today = _todayStr();
+
+    if (!docRef) return _json({ ok: false, error: 'Missing document reference' });
+
+    if (docType === 'RGP') {
+        const ss = SpreadsheetApp.openById(RGP_SPREADSHEET_ID);
+        const sh = ss.getSheetByName('Fabric_RGP');
+        const logs = ss.getSheetByName('Fabric_RGP_Logs');
+        if (!sh) return _json({ ok: false, error: 'Fabric_RGP sheet not found' });
+
+        const data = sh.getDataRange().getValues();
+        const hdrs = data[0].map(h => String(h || '').trim());
+        const ixRgp = hdrs.indexOf('RGP No');
+        const rawDigits = docRef.replace(/^RGP[-/]?/i, '');
+        const variants = [docRef, 'RGP/' + rawDigits, 'RGP-' + rawDigits, rawDigits];
+
+        let rowIdx = -1;
+        for (let i = 1; i < data.length; i++) {
+            const cellVal = String(data[i][ixRgp] || '').trim().toUpperCase();
+            if (variants.indexOf(cellVal) >= 0) { rowIdx = i + 1; break; }
+        }
+        if (rowIdx === -1) return _json({ ok: false, error: 'RGP not found in Fabric_RGP: ' + docRef });
+
+        const setCol = (colName, val) => {
+            const c = hdrs.indexOf(colName);
+            if (c >= 0) sh.getRange(rowIdx, c + 1).setValue(val);
+        };
+
+        let nextStatus = 'Active';
+        let logType = scanStage || 'SCAN';
+        if (scanStage === 'GATE_OUT') {
+            nextStatus = 'Gate Out';
+            setCol('Gate Out At', now);
+            setCol('Gate Out By', name);
+            logType = 'GATE OUT';
+        } else if (scanStage === 'GATE_IN' || scanStage === 'GATE_INWARD') {
+            nextStatus = 'Gate In';
+            setCol('Gate In At', now);
+            setCol('Gate In By', name);
+            logType = 'GATE IN';
+        } else if (scanStage === 'STORE_INWARD') {
+            nextStatus = 'In Store';
+            logType = 'STORE IN';
+        } else if (scanStage === 'SUPERVISOR_INWARD' || scanStage === 'SUPERVISOR_PICKUP') {
+            nextStatus = (statusParam === 'Half Received') ? 'Half Received' : 'Closed';
+            setCol('Return Date', today);
+            logType = 'SUPERVISOR INWARD';
+        }
+
+        setCol('Status', nextStatus);
+        setCol('Updated At', now);
+        if (note) setCol('Remarks', note);
+        if (logs) logs.appendRow([now, logType, docRef, nextStatus, '', name, '', '', note, userAgent]);
+
+        return _json({ ok: true, docType: 'RGP', rgpNo: docRef, status: nextStatus });
+    }
+
+    if (docType === 'ZIP' || docType === 'ZIP_PO' || docType === 'DORI' || docType === 'DORI_PO') {
+        const isZip = docType === 'ZIP' || docType === 'ZIP_PO';
+        const ss = SpreadsheetApp.openById(isZip ? ZIP_SPREADSHEET_ID : DORI_SPREADSHEET_ID);
+        const sh = ss.getSheetByName(isZip ? 'ZipPurchaseOrders' : 'DoriPurchaseOrders');
+        if (!sh) return _json({ ok: false, error: 'Sheet not found' });
+
+        const data = sh.getDataRange().getValues();
+        const hdrs = data[0].map(h => String(h || '').trim());
+        const ixPo = hdrs.indexOf('po_number');
+        const ixLot = hdrs.indexOf('Lot Number');
+        const cleanLot = lotNo.replace(/^(ZIP|DORI|DOORI)[-/]?/i, '').replace(/^PO[-/]?/i, '');
+        const cleanDoc = docRef.replace(/^(ZIP|DORI|DOORI)[-/]?/i, '').replace(/^PO[-/]?/i, '');
+
+        let updatedRows = 0;
+        const setCol = (rIdx, colName, val) => {
+            const c = hdrs.indexOf(colName);
+            if (c >= 0) sh.getRange(rIdx, c + 1).setValue(val);
+        };
+
+        for (let i = 1; i < data.length; i++) {
+            const rowPo = ixPo >= 0 ? String(data[i][ixPo] || '').trim().toUpperCase() : '';
+            const rowLot = ixLot >= 0 ? String(data[i][ixLot] || '').trim().toUpperCase() : '';
+            if (
+                (rowPo && (rowPo === docRef || rowPo === lotNo)) ||
+                (rowLot && (rowLot === cleanLot || rowLot === cleanDoc || rowLot === lotNo))
+            ) {
+                const rIdx = i + 1;
+                if (scanStage === 'GATE_IN' || scanStage === 'GATE_INWARD') {
+                    setCol(rIdx, 'Gate Entry Person', name);
+                    setCol(rIdx, 'Gate Entry Date', today);
+                } else if (scanStage === 'STORE_INWARD') {
+                    setCol(rIdx, 'Material Entry Date', today);
+                } else if (scanStage === 'SUPERVISOR_PICKUP' || scanStage === 'SUPERVISOR_INWARD') {
+                    setCol(rIdx, 'Material Received By', name);
+                    setCol(rIdx, 'Material Received Date', today);
+                }
+                updatedRows++;
+            }
+        }
+        return _json({ ok: true, docType, docRef, updatedRows });
+    }
+
+    if (docType === 'PO') {
+        if (scanStage === 'GATE_INWARD' || scanStage === 'GATE_IN') return _handlePoGateSubmit(e, p);
+        if (scanStage === 'STORE_INWARD') return _handlePoStoreSubmit(e, p);
+        if (scanStage === 'SUPERVISOR_PICKUP' || scanStage === 'SUPERVISOR_INWARD') return _handleMaterialReceived(e, p);
+    }
+
+    return _json({ ok: false, error: 'Unsupported docType: ' + docType });
 }
