@@ -3,28 +3,32 @@
  * Updates PO, RGP, Zip, and Dori Google Sheets on Gate, Store, and Supervisor scans.
  */
 
-const DEFAULT_PO_SCRIPT_URL =
+const DEFAULT_SCRIPT_URL =
   'https://script.google.com/macros/s/AKfycbzSVEY6NBYWHz5NiY2QPCmiMSyoTzkAd0GO9xx6gzifpo0bbKoLrrchXancPhsKjfbLDw/exec';
 
 function getScriptUrlForDocType(docType) {
   const t = String(docType || '').toUpperCase();
-  if (t === 'RGP') return (process.env.RGP_GOOGLE_SCRIPT_URL || '').trim();
-  if (t === 'ZIP' || t === 'ZIP_PO') return (process.env.ZIP_GOOGLE_SCRIPT_URL || '').trim();
-  if (t === 'DORI' || t === 'DORI_PO' || t === 'DOORI') return (process.env.DORI_GOOGLE_SCRIPT_URL || '').trim();
-  if (t === 'PO') return (process.env.PO_GOOGLE_SCRIPT_URL || DEFAULT_PO_SCRIPT_URL).trim();
+  if (t === 'RGP') return (process.env.RGP_GOOGLE_SCRIPT_URL || DEFAULT_SCRIPT_URL).trim();
+  if (t === 'ZIP' || t === 'ZIP_PO') return (process.env.ZIP_GOOGLE_SCRIPT_URL || DEFAULT_SCRIPT_URL).trim();
+  if (t === 'DORI' || t === 'DORI_PO' || t === 'DOORI') return (process.env.DORI_GOOGLE_SCRIPT_URL || DEFAULT_SCRIPT_URL).trim();
+  if (t === 'PO') return (process.env.PO_GOOGLE_SCRIPT_URL || DEFAULT_SCRIPT_URL).trim();
   return '';
 }
 
 function mapStageToAction(docType, scanStage, status) {
   const stage = String(scanStage || '').trim().toUpperCase();
-  const isRgp = String(docType || '').toUpperCase() === 'RGP';
+  const isPo = String(docType || '').toUpperCase() === 'PO';
+
+  if (!isPo) {
+    return { action: 'materialscan_sync', stageLabel: stage || 'SCAN' };
+  }
 
   if (stage === 'GATE_OUT') return { action: 'gate_out', stageLabel: 'GATE OUT' };
   if (stage === 'GATE_IN' || stage === 'GATE_INWARD') return { action: 'gate', stageLabel: 'GATE IN' };
   if (stage === 'STORE_INWARD') return { action: 'store', stageLabel: 'STORE IN' };
   if (stage === 'SUPERVISOR_PICKUP' || stage === 'SUPERVISOR_INWARD') {
     return {
-      action: isRgp ? 'supervisor_inward' : 'material_received',
+      action: 'material_received',
       stageLabel: status === 'completed' ? 'Received' : 'Half Received',
     };
   }
@@ -57,6 +61,8 @@ async function syncScanToGoogleScript({
   params.set('action', mapped.action);
   params.set('do', 'submit');
   params.set('format', 'json');
+  params.set('docType', String(docType || 'PO').toUpperCase());
+  params.set('scanStage', String(scanStage || '').toUpperCase());
   params.set('po', docRef);
   params.set('rgp', docRef);
   params.set('lotNo', String(lotNo || docRef));
