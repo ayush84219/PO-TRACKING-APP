@@ -4,7 +4,7 @@
  */
 
 const DEFAULT_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbzSVEY6NBYWHz5NiY2QPCmiMSyoTzkAd0GO9xx6gzifpo0bbKoLrrchXancPhsKjfbLDw/exec';
+  'https://script.google.com/macros/s/AKfycbxLPGklNJI_wWPrqkUgsI2OKMWmgMLo8OaNUKCnsI5V2u7fXj8umEH7PFfwUXLSCVYdmQ/exec';
 
 function getScriptUrlForDocType(docType) {
   const t = String(docType || '').toUpperCase();
