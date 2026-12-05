@@ -1431,7 +1431,6 @@ function _handleMaterialScanSync(e, bodyObj) {
 
         setCol('Status', nextStatus);
         setCol('Updated At', now);
-        if (note) setCol('Remarks', note);
         if (logs) logs.appendRow([now, logType, docRef, nextStatus, '', name, '', '', note, userAgent]);
 
         return _json({ ok: true, docType: 'RGP', rgpNo: docRef, status: nextStatus });
