@@ -812,10 +812,31 @@ router.post('/', wrap(async (req, res) => {
     const targetSups = await resolveSupervisorUsers(assignedSupervisorName, null, { excludeUserId: me.id });
     const allAdmins = await getUsersByRole(['admin'], { excludeUserId: me.id });
 
+    // Helper: If a Gate officer already verified/scanned this bill, notify ONLY that Gate officer (not other Gate IDs!)
+    const resolveVerifiedGateUsers = async () => {
+      try {
+        const [verifiedGates] = await pool.query(
+          `SELECT DISTINCT u.id, u.name, u.role
+           FROM scans_app s
+           INNER JOIN user_app u ON u.id = s.scanned_by AND u.is_active = 1
+           WHERE s.bill_no = ?
+             AND s.scan_stage IN ('GATE_INWARD', 'GATE_IN', 'GATE_OUT')
+             AND u.id != ?`,
+          [docLot, me.id]
+        );
+        if (verifiedGates && verifiedGates.length > 0) {
+          return verifiedGates;
+        }
+      } catch { }
+      return getUsersByRole(['gate'], { excludeUserId: me.id });
+    };
+
     // =========================================================================
     // DISPATCH NOTIFICATIONS FOR ALL SCAN STAGES (FCM + In-App)
     // =========================================================================
     if (scanStage === 'GATE_OUT') {
+      // Acknowledge/stop pending PO alarms for other Gate IDs once one Gate officer verifies it
+      await acknowledgeLot(docLot, me.id, me.name, me.role).catch(() => { });
       // 1. RGP Stage 1: Gate Out Dispatch -> Notify Store (+ Assigned Supervisor if set, NO Admin)
       const notifTitle = `📤 RGP Gate Out Dispatched (${docLot})`;
       const notifMessage = `${materialName || 'RGP'} (${docLot}) sent out via Factory Gate by ${me.name}.`;
@@ -862,6 +883,8 @@ router.post('/', wrap(async (req, res) => {
       }
 
     } else if (isGateScan || scanStage === 'GATE_INWARD' || scanStage === 'GATE_IN') {
+      // Acknowledge/stop pending PO alarms for other Gate IDs once one Gate officer verifies it
+      await acknowledgeLot(docLot, me.id, me.name, me.role).catch(() => { });
       // 2. PO Step 1 Gate Inward OR RGP Step 2 Gate In
       // Targets: Store + ONLY the Specific Assigned Supervisor (NO Admin, NO other Supervisors!)
       const isPartial = status === 'pending';
@@ -949,7 +972,7 @@ router.post('/', wrap(async (req, res) => {
       const storeTitle = `📦 Successfully Received Material in Store (${docLot})`;
       const storeMessage = `Successfully received material in store. PO No: ${docLot} | Lot No: ${lotNumberDisplay} | Received by Store Officer ${me.name}. (Supplier: ${poVendor}, Material: ${materialName || 'Material'})${supNote}. Please verify the bill.`;
 
-      const gates = await getUsersByRole(['gate'], { excludeUserId: me.id });
+      const gates = await resolveVerifiedGateUsers();
       const recipientMap = new Map();
       [...targetSups, ...gates].forEach(u => {
         if (u.id !== me.id) recipientMap.set(u.id, u);
@@ -1031,7 +1054,7 @@ router.post('/', wrap(async (req, res) => {
           ? `Supervisor half received PO No: ${docLot} | Lot No: ${lotNumberDisplay}. Half/partial delivery verified & received by Supervisor ${me.name}. Waiting for remaining delivery.`
           : `Supervisor received PO No: ${docLot} | Lot No: ${lotNumberDisplay}. Complete material verified & PO officially CLOSED by Supervisor ${me.name}.`);
 
-      const gates = await getUsersByRole(['gate'], { excludeUserId: me.id });
+      const gates = await resolveVerifiedGateUsers();
       const stores = await getUsersByRole(['store'], { excludeUserId: me.id });
 
       const opsMap = new Map();
