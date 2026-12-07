@@ -2,6 +2,10 @@ const crypto = require('crypto');
 const pool = require('../db/pool');
 const { binarySearchService } = require('./binarySearchService');
 
+let sheetSyncTimer = null;
+let sheetStartupTimer = null;
+let isSheetSyncing = false;
+
 function extractSpreadsheetId(raw) {
   if (!raw) return '';
   const str = String(raw).trim();
@@ -391,53 +395,100 @@ async function syncOldZip(spreadsheetId, apiKey) {
  * and immediately refresh the in-memory binarySearchService index.
  */
 async function syncAllGoogleSheets() {
+  if (isSheetSyncing) {
+    console.log('[SheetSync] Sync already in progress, skipping duplicate trigger.');
+    return { ok: true, skipped: true, reason: 'already_running' };
+  }
+
   const start = Date.now();
   const apiKey = process.env.GOOGLE_API_KEY;
   if (!apiKey) {
     throw new Error('GOOGLE_API_KEY is not configured in backend environment');
   }
 
-  const rgpId = extractSpreadsheetId(process.env.RGP_SPREADSHEET_ID);
-  const poId = extractSpreadsheetId(process.env.PO_SPREADSHEET_ID);
-  const doriId = extractSpreadsheetId(process.env.dori_google_sheet || process.env.DORI_SPREADSHEET_ID);
-  const zipId = extractSpreadsheetId(process.env.zip_google_sheet || process.env.ZIP_SPREADSHEET_ID);
+  isSheetSyncing = true;
+  try {
+    const rgpId = extractSpreadsheetId(process.env.RGP_SPREADSHEET_ID);
+    const poId = extractSpreadsheetId(process.env.PO_SPREADSHEET_ID);
+    const doriId = extractSpreadsheetId(process.env.dori_google_sheet || process.env.DORI_SPREADSHEET_ID);
+    const zipId = extractSpreadsheetId(process.env.zip_google_sheet || process.env.ZIP_SPREADSHEET_ID);
 
-  const results = {
-    old_rgp: 0,
-    old_purchase_orders: 0,
-    old_doori: 0,
-    old_zip: 0,
+    const results = {
+      old_rgp: 0,
+      old_purchase_orders: 0,
+      old_doori: 0,
+      old_zip: 0,
+    };
+    const errors = {};
+
+    await Promise.all([
+      rgpId
+        ? syncOldRgp(rgpId, apiKey).then((n) => { results.old_rgp = n; }).catch((e) => { errors.old_rgp = e.message; })
+        : Promise.resolve(),
+      poId
+        ? syncOldPo(poId, apiKey).then((n) => { results.old_purchase_orders = n; }).catch((e) => { errors.old_purchase_orders = e.message; })
+        : Promise.resolve(),
+      doriId
+        ? syncOldDoori(doriId, apiKey).then((n) => { results.old_doori = n; }).catch((e) => { errors.old_doori = e.message; })
+        : Promise.resolve(),
+      zipId
+        ? syncOldZip(zipId, apiKey).then((n) => { results.old_zip = n; }).catch((e) => { errors.old_zip = e.message; })
+        : Promise.resolve(),
+    ]);
+
+    // Reload in-memory search index including old_* tables so newly synced bills are instantly searchable
+    await binarySearchService.refreshIndex(true);
+
+    const durationMs = Date.now() - start;
+    console.log(`[SheetSync] Synced Google Sheets -> MySQL in ${durationMs}ms:`, results, Object.keys(errors).length ? errors : '');
+    return {
+      ok: true,
+      synced: results,
+      errors: Object.keys(errors).length ? errors : undefined,
+      durationMs,
+    };
+  } finally {
+    isSheetSyncing = false;
+  }
+}
+
+/**
+ * Start automatic Google Sheets -> MySQL sync every 30 minutes
+ */
+function startSheetSyncScheduler(intervalMs = 30 * 60 * 1000) {
+  if (sheetSyncTimer) return;
+  if (!process.env.GOOGLE_API_KEY) {
+    console.warn('[SheetSync] GOOGLE_API_KEY not set; 30-min auto-sync disabled.');
+    return;
+  }
+
+  const runSync = async () => {
+    try {
+      await syncAllGoogleSheets();
+    } catch (err) {
+      console.warn('[SheetSync] Scheduled sync error:', err.message);
+    }
   };
-  const errors = {};
 
-  await Promise.all([
-    rgpId
-      ? syncOldRgp(rgpId, apiKey).then((n) => { results.old_rgp = n; }).catch((e) => { errors.old_rgp = e.message; })
-      : Promise.resolve(),
-    poId
-      ? syncOldPo(poId, apiKey).then((n) => { results.old_purchase_orders = n; }).catch((e) => { errors.old_purchase_orders = e.message; })
-      : Promise.resolve(),
-    doriId
-      ? syncOldDoori(doriId, apiKey).then((n) => { results.old_doori = n; }).catch((e) => { errors.old_doori = e.message; })
-      : Promise.resolve(),
-    zipId
-      ? syncOldZip(zipId, apiKey).then((n) => { results.old_zip = n; }).catch((e) => { errors.old_zip = e.message; })
-      : Promise.resolve(),
-  ]);
+  sheetStartupTimer = setTimeout(runSync, 15000);
+  sheetSyncTimer = setInterval(runSync, intervalMs);
+  console.log(`[SheetSync] Auto-sync scheduler started (interval: ${Math.round(intervalMs / 60000)} min).`);
+}
 
-  // Reload in-memory search index including old_* tables so newly synced bills are instantly searchable
-  await binarySearchService.refreshIndex(true);
-
-  const durationMs = Date.now() - start;
-  console.log(`[SheetSync] Synced Google Sheets -> MySQL in ${durationMs}ms:`, results, Object.keys(errors).length ? errors : '');
-  return {
-    ok: true,
-    synced: results,
-    errors: Object.keys(errors).length ? errors : undefined,
-    durationMs,
-  };
+function stopSheetSyncScheduler() {
+  if (sheetStartupTimer) {
+    clearTimeout(sheetStartupTimer);
+    sheetStartupTimer = null;
+  }
+  if (sheetSyncTimer) {
+    clearInterval(sheetSyncTimer);
+    sheetSyncTimer = null;
+    console.log('[SheetSync] Auto-sync scheduler stopped.');
+  }
 }
 
 module.exports = {
   syncAllGoogleSheets,
+  startSheetSyncScheduler,
+  stopSheetSyncScheduler,
 };

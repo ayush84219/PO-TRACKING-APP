@@ -7,6 +7,7 @@ const { startQueueWorker, stopQueueWorker } = require('./services/notificationQu
 const { startPoWatcher, stopPoWatcher } = require('./services/poWatcher');
 const { initSocket } = require('./services/socketService');
 const { binarySearchService } = require('./services/binarySearchService');
+const { startSheetSyncScheduler, stopSheetSyncScheduler } = require('./services/googleSheetSync');
 
 function getLocalIp() {
   const nets = os.networkInterfaces();
@@ -35,6 +36,7 @@ server.listen(port, '0.0.0.0', async () => {
     binarySearchService.warmup(300000); // 5 min refresh for live tables (historical cached in RAM)
     startQueueWorker({ intervalMs: 30000, slaMinutes: 15 }); // 30s tick
     startPoWatcher(45000); // 45s tick
+    startSheetSyncScheduler(30 * 60 * 1000); // 30 min auto-sync from Google Sheets
   } catch (err) {
     console.error('[Startup Warning] Schema init or worker start failed:', err.message);
   }
@@ -54,6 +56,7 @@ const gracefulShutdown = () => {
   console.log('\nGracefully shutting down MaterialScan API...');
   stopQueueWorker();
   stopPoWatcher();
+  stopSheetSyncScheduler();
   server.close(() => {
     process.exit(0);
   });
