@@ -470,6 +470,10 @@ router.post('/', wrap(async (req, res) => {
       } catch { }
     }
 
+    // Prefer the name typed in "Enter Your Name" on Confirm Scan over the login ID name
+    const enteredName = String(req.body.scannedByName || req.body.inspectorName || '').trim().slice(0, 100);
+    const actorName = enteredName || me.name || 'Staff';
+
     // Sync scan to website `scans` table AND `scan_app` table so both website & app stay updated
     try {
       const webScanType = (scanStage === 'GATE_OUT')
@@ -491,13 +495,13 @@ router.post('/', wrap(async (req, res) => {
       await conn.query(
         `INSERT INTO scans (lot_number, scan_type, person_name, material_name, quantity, supplier_name, scanned_at, status)
          VALUES (?, ?, ?, ?, ?, ?, NOW(), ?)`,
-        [docLot, webScanType, me.name || 'Staff', webMaterialName, numericQty, poVendor || 'Supplier', webStatus]
+        [docLot, webScanType, actorName, webMaterialName, numericQty, poVendor || 'Supplier', webStatus]
       ).catch(() => { });
 
       await conn.query(
         `INSERT INTO scan_app (reference_no, module_type, scan_type, person_name, material_name, quantity, supplier_name, status, scanned_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
-        [docLot, moduleType, webScanType, me.name || 'Staff', webMaterialName, numericQty, poVendor || 'Supplier', webStatus]
+        [docLot, moduleType, webScanType, actorName, webMaterialName, numericQty, poVendor || 'Supplier', webStatus]
       ).catch(() => { });
     } catch { }
 
@@ -516,7 +520,7 @@ router.post('/', wrap(async (req, res) => {
         supplierName: poVendor || 'Supplier',
         assignedSupervisor: preResolvedSupervisor || null,
         scanStage: resolvedStage,
-        scannedByName: me.name || 'Staff',
+        scannedByName: actorName,
         isComplete: Boolean(isSupervisorScan && status === 'completed'),
       });
     } catch (sdErr) {
@@ -543,7 +547,7 @@ router.post('/', wrap(async (req, res) => {
 
       // Update purchase_orders & old_purchase_orders scanner columns & status
       const nowStr = new Date().toISOString();
-      const scannerName = me.name || 'Staff';
+      const scannerName = actorName;
       if (isSupervisorScan) {
         await conn.query(
           `UPDATE purchase_orders
@@ -607,12 +611,12 @@ router.post('/', wrap(async (req, res) => {
         await conn.query(
           `UPDATE zip SET Gate_Entry_Person = ?, Gate_Entry_Date = NOW(), status = 'At Gate'
            WHERE po_number IN (?, ?) OR Lot_Number IN (?)`,
-          [me.name || 'Gate Security', docLot, `ZIP-${cleanZipNum}`, zipLotVariants]
+          [actorName, docLot, `ZIP-${cleanZipNum}`, zipLotVariants]
         ).catch(() => { });
         await conn.query(
           `UPDATE old_zip SET Gate_Entry_Person = ?, Gate_Entry_Date = ?
            WHERE Lot_Number IN (?)`,
-          [me.name || 'Gate Security', nowDateStr, zipLotVariants]
+          [actorName, nowDateStr, zipLotVariants]
         ).catch(() => { });
       } else if (isStoreScan) {
         await conn.query(
@@ -630,12 +634,12 @@ router.post('/', wrap(async (req, res) => {
         await conn.query(
           `UPDATE zip SET Material_Received_By = ?, Material_Received_Date = NOW(), status = ?
            WHERE po_number IN (?, ?) OR Lot_Number IN (?)`,
-          [me.name || 'Supervisor', zipStatus, docLot, `ZIP-${cleanZipNum}`, zipLotVariants]
+          [actorName, zipStatus, docLot, `ZIP-${cleanZipNum}`, zipLotVariants]
         ).catch(() => { });
         await conn.query(
           `UPDATE old_zip SET Material_Received_By = ?, Material_Received_Date = ?
            WHERE Lot_Number IN (?)`,
-          [me.name || 'Supervisor', nowDateStr, zipLotVariants]
+          [actorName, nowDateStr, zipLotVariants]
         ).catch(() => { });
       }
     }
@@ -660,12 +664,12 @@ router.post('/', wrap(async (req, res) => {
         await conn.query(
           `UPDATE doori SET Gate_Entry_Person = ?, Gate_Entry_Date = NOW(), status = 'At Gate'
            WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?)`,
-          [me.name || 'Gate Security', docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, dooriLotVariants]
+          [actorName, docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, dooriLotVariants]
         ).catch(() => { });
         await conn.query(
           `UPDATE old_doori SET Gate_Entry_Person = ?, Gate_Entry_Date = ?
            WHERE Lot_Number IN (?)`,
-          [me.name || 'Gate Security', nowDateStr, dooriLotVariants]
+          [actorName, nowDateStr, dooriLotVariants]
         ).catch(() => { });
       } else if (isStoreScan) {
         await conn.query(
@@ -683,12 +687,12 @@ router.post('/', wrap(async (req, res) => {
         await conn.query(
           `UPDATE doori SET Material_Received_By = ?, Material_Received_Date = NOW(), status = ?
            WHERE po_number IN (?, ?, ?) OR Lot_Number IN (?)`,
-          [me.name || 'Supervisor', dooriStatus, docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, dooriLotVariants]
+          [actorName, dooriStatus, docLot, `DORI-${cleanDooriNum}`, `DOORI-${cleanDooriNum}`, dooriLotVariants]
         ).catch(() => { });
         await conn.query(
           `UPDATE old_doori SET Material_Received_By = ?, Material_Received_Date = ?
            WHERE Lot_Number IN (?)`,
-          [me.name || 'Supervisor', nowDateStr, dooriLotVariants]
+          [actorName, nowDateStr, dooriLotVariants]
         ).catch(() => { });
       }
     }
@@ -714,7 +718,7 @@ router.post('/', wrap(async (req, res) => {
           `UPDATE rgp
            SET status = ?, supervisor = COALESCE(NULLIF(TRIM(supervisor), ''), ?)
            WHERE rgpNo IN (?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
-          [rgpDbStatus, me.name || 'Supervisor', rgpVariants]
+          [rgpDbStatus, actorName, rgpVariants]
         ).catch(() => { });
       } else {
         await conn.query(
@@ -731,14 +735,14 @@ router.post('/', wrap(async (req, res) => {
           `UPDATE old_rgp
            SET status = ?, gate_out_at = ?, gate_out_by = ?
            WHERE rgp_no IN (?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
-          [rgpDbStatus, nowIso, me.name || 'Gate Officer', rgpVariants]
+          [rgpDbStatus, nowIso, actorName, rgpVariants]
         ).catch(() => { });
       } else if (scanStage === 'GATE_IN') {
         await conn.query(
           `UPDATE old_rgp
            SET status = ?, gate_in_at = ?, gate_in_by = ?
            WHERE rgp_no IN (?) AND LOWER(COALESCE(status, '')) NOT LIKE '%cancel%'`,
-          [rgpDbStatus, nowIso, me.name || 'Gate Officer', rgpVariants]
+          [rgpDbStatus, nowIso, actorName, rgpVariants]
         ).catch(() => { });
       } else if (scanStage === 'SUPERVISOR_INWARD' || scanStage === 'SUPERVISOR_PICKUP' || isSupervisorScan) {
         await conn.query(
@@ -804,7 +808,7 @@ router.post('/', wrap(async (req, res) => {
             poNo: docLot,
             lotNo: resolvedSubLot || lotNumberDisplay || docLot,
             scanStage: resolvedScriptStage,
-            scannedByName: me.name || 'Staff',
+            scannedByName: actorName,
             status,
             note: note || defaultNote || '',
           }).catch(() => {});
