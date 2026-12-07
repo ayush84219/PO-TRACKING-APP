@@ -758,30 +758,61 @@ router.post('/', wrap(async (req, res) => {
     }
 
     await conn.commit();
-    binarySearchService.notifyDataUpdated();
+    conn.release();
 
-    // Non-blocking background write-back to Google Apps Script (PO, RGP, Zip, Dori)
-    const scriptDocType = isRgp ? 'RGP' : (isDoori ? 'DORI' : (isZip ? 'ZIP' : (isPoPattern ? 'PO' : '')));
-    if (scriptDocType) {
-      const resolvedScriptStage = scanStage || (
-        isGateScan ? (isRgp ? 'GATE_IN' : 'GATE_INWARD') :
-          (isStoreScan ? 'STORE_INWARD' :
-            (isSupervisorScan ? (isRgp ? 'SUPERVISOR_INWARD' : 'SUPERVISOR_PICKUP') : ''))
-      );
-      syncScanToGoogleScript({
-        docType: scriptDocType,
-        poNo: docLot,
-        lotNo: resolvedSubLot || lotNumberDisplay || docLot,
-        scanStage: resolvedScriptStage,
-        scannedByName: me.name || 'Staff',
+    // Immediately return HTTP 201 once DB commit succeeds so mobile scanner feels instant
+    res.status(201).json({
+      ok: true,
+      savedToDb: true,
+      scan: {
+        id: scanId,
+        lotNumber: docLot,
+        materialName: materialName || 'Material Lot',
         status,
-        note: note || defaultNote || '',
-      }).catch(() => {});
-    }
+        scanStage: scanStage || null,
+        note: note || defaultNote,
+        eventId,
+        deliveryStatus: 'pending',
+        createdAt: new Date().toISOString(),
+        scannedById: me.id,
+        scannedByName: me.name || 'Gate Officer',
+        scannedByRole: me.role,
+      },
+      eventId,
+      duplicate: false,
+      rescanned,
+      stage: scanStage,
+      closed: scanStage === 'SUPERVISOR_PICKUP' || scanStage === 'SUPERVISOR_INWARD',
+      message: `Scan successfully saved to database for ${docLot}.`,
+    });
 
-    // =========================================================================
-    // 6. AUDIT LOG & NOTIFICATIONS
-    // =========================================================================
+    // Run audit log, Google Apps Script sync, Socket.IO & Push notifications in background
+    (async () => {
+      try {
+        binarySearchService.notifyDataUpdated();
+
+        // Non-blocking background write-back to Google Apps Script (PO, RGP, Zip, Dori)
+        const scriptDocType = isRgp ? 'RGP' : (isDoori ? 'DORI' : (isZip ? 'ZIP' : (isPoPattern ? 'PO' : '')));
+        if (scriptDocType) {
+          const resolvedScriptStage = scanStage || (
+            isGateScan ? (isRgp ? 'GATE_IN' : 'GATE_INWARD') :
+              (isStoreScan ? 'STORE_INWARD' :
+                (isSupervisorScan ? (isRgp ? 'SUPERVISOR_INWARD' : 'SUPERVISOR_PICKUP') : ''))
+          );
+          syncScanToGoogleScript({
+            docType: scriptDocType,
+            poNo: docLot,
+            lotNo: resolvedSubLot || lotNumberDisplay || docLot,
+            scanStage: resolvedScriptStage,
+            scannedByName: me.name || 'Staff',
+            status,
+            note: note || defaultNote || '',
+          }).catch(() => {});
+        }
+
+        // =========================================================================
+        // 6. AUDIT LOG & NOTIFICATIONS
+        // =========================================================================
     const auditEvent = isSupervisorScan
       ? (status === 'completed' ? 'SUPERVISOR_PICKUP_CLOSED' : 'SUPERVISOR_PICKUP_PARTIAL')
       : (isGateScan ? (status === 'pending' ? 'GATE_SCAN_PARTIAL' : 'GATE_SCAN_COMPLETE') : (isRgp ? `RGP_${scanStage}` : 'SCAN_LOGGED'));
@@ -1177,24 +1208,19 @@ router.post('/', wrap(async (req, res) => {
       ).catch(() => { });
       sendPush(rescanTargets, rescanTitle, rescanMsg, { lotNumber: docLot, type: 'rescan' });
     }
+      } catch (bgErr) {
+        console.error('[PostScanAsync] Background dispatch error:', bgErr.message);
+      }
+    })();
 
+    return;
   } catch (e) {
-    await conn.rollback();
+    if (!res.headersSent) {
+      await conn.rollback().catch(() => {});
+      conn.release();
+    }
     throw e;
-  } finally {
-    conn.release();
   }
-
-  const [rows] = await pool.query(`${SELECT} WHERE s.id = ?`, [scanId]);
-  return res.status(201).json({
-    scan: rows[0],
-    eventId,
-    duplicate: false,
-    rescanned,
-    stage: scanStage,
-    closed: scanStage === 'SUPERVISOR_PICKUP' || scanStage === 'SUPERVISOR_INWARD',
-    message: `Scan successfully recorded for ${docLot}.`,
-  });
 }));
 
 /**
