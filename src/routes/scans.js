@@ -1847,12 +1847,28 @@ router.get('/audit', requireRole('admin'), wrap(async (req, res) => {
 
 router.get('/my', wrap(async (req, res) => {
   const { limit, offset, page: p } = page(req.query);
-  const where = ['s.scanned_by = ?']; const args = [req.user.id];
+  const role = String(req.user.role || '').toLowerCase();
+  const where = [];
+  const args = [];
+
+  if (role === 'gate') {
+    // Share all Gate scans across every Gate ID
+    where.push("(u.role = 'gate' OR s.scan_stage IN ('GATE_INWARD', 'GATE_OUT', 'GATE_IN'))");
+  } else if (role === 'store') {
+    // Share all Gate + Store scans across every Store ID
+    where.push("(u.role IN ('gate', 'store') OR s.scan_stage IN ('GATE_INWARD', 'GATE_OUT', 'GATE_IN', 'STORE_INWARD'))");
+  } else {
+    where.push('s.scanned_by = ?');
+    args.push(req.user.id);
+  }
+
   if (req.query.status) { where.push('s.status = ?'); args.push(S.status.parse(req.query.status)); }
   const [items] = await pool.query(`${SELECT} WHERE ${where.join(' AND ')} ORDER BY s.created_at DESC, s.id DESC LIMIT ? OFFSET ?`, [...args, limit, offset]);
+  const statsWhere = where[0];
   const [[stats]] = await pool.query(
-    `SELECT COUNT(*) AS total, SUM(status='completed' OR status='Closed') AS completed, SUM(status='in_progress') AS inProgress, SUM(status='pending') AS pending
-     FROM scans_app WHERE scanned_by = ?`, [req.user.id]);
+    `SELECT COUNT(*) AS total, SUM(s.status='completed' OR s.status='Closed') AS completed, SUM(s.status='in_progress') AS inProgress, SUM(s.status='pending') AS pending
+     FROM scans_app s LEFT JOIN user_app u ON u.id = s.scanned_by WHERE ${statsWhere}`,
+    args.slice(0, role === 'gate' || role === 'store' ? 0 : 1));
   res.json({
     items, page: p, hasMore: items.length === limit,
     stats: { total: +stats.total, completed: +(stats.completed || 0), inProgress: +(stats.inProgress || 0), pending: +(stats.pending || 0) }
