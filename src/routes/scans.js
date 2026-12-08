@@ -1470,7 +1470,7 @@ router.get('/tracking-summary', wrap(async (req, res) => {
     if (!scansByLot[key]) scansByLot[key] = [];
     scansByLot[key].push(scan);
 
-    const rawKey = key.replace(/^(PO-|RGP[-/]?)/, '');
+    const rawKey = key.replace(/^(ZIP-PO-|DORI-PO-|DOORI-PO-|PO-|ZIP-|DORI-|DOORI-|RGP[-/]?)/, '');
     if (rawKey && rawKey !== key) {
       if (!scansByLot[rawKey]) scansByLot[rawKey] = [];
       scansByLot[rawKey].push(scan);
@@ -1498,14 +1498,15 @@ router.get('/tracking-summary', wrap(async (req, res) => {
   const poItems = pos.map((po) => {
     const poNum = po.po_number || `PO-${po.id}`;
     const cleanNum = poNum.toUpperCase();
-    const rawNum = cleanNum.replace(/^(PO-|ZIP-|DORI-|DOORI-)/, '');
+    const rawNum = cleanNum.replace(/^(ZIP-PO-|DORI-PO-|DOORI-PO-|PO-|ZIP-|DORI-|DOORI-)/, '');
+    const digitsNum = cleanNum.replace(/[^0-9]/g, '');
     const designKey = String(po.design_name || '').trim().toUpperCase();
     const resolvedSup = po.supervisor_name
       || cuttingSupMap[cleanNum]
       || cuttingSupMap[rawNum]
       || cuttingSupMap[designKey]
       || '';
-    const lotScans = scansByLot[cleanNum] || scansByLot[rawNum] || [];
+    const lotScans = scansByLot[cleanNum] || scansByLot[rawNum] || (digitsNum ? scansByLot[digitsNum] : null) || [];
 
     const gateInwardScan = lotScans.find(
       s => s.scanStage === 'GATE_INWARD' || (s.note && s.note.includes('[GATE ENTRY]')) || s.status === 'pending'
@@ -1641,6 +1642,7 @@ router.get('/tracking-summary', wrap(async (req, res) => {
 
     const gateOutScan = lotScans.find(s => s.scanStage === 'GATE_OUT' || (s.note && s.note.includes('[GATE OUT]')));
     const gateInScan = lotScans.find(s => s.scanStage === 'GATE_IN' || (s.note && s.note.includes('[GATE IN]')));
+    const storeScan = lotScans.find(s => s.scanStage === 'STORE_INWARD' || (s.note && s.note.includes('[STORE INWARD]')));
     const supervisorScan = lotScans.find(s => s.scanStage === 'SUPERVISOR_INWARD' || (s.note && s.note.includes('[SUPERVISOR INWARD]')));
 
     const lastRgpScan = lotScans[lotScans.length - 1] || null;
@@ -1658,6 +1660,11 @@ router.get('/tracking-summary', wrap(async (req, res) => {
       statusDisplay = 'Closed';
       progressPercent = 100;
       currentStep = 3;
+    } else if (lastRgpScan && (lastRgpScan.scanStage === 'STORE_INWARD' || (lastRgpScan.note && lastRgpScan.note.includes('[STORE INWARD]')))) {
+      currentStage = 'AT_STORE';
+      statusDisplay = 'In Store (Awaiting Supervisor)';
+      progressPercent = 75;
+      currentStep = 2;
     } else if (lastRgpScan && lastRgpScan.scanStage === 'GATE_IN') {
       currentStage = 'GATE_IN';
       statusDisplay = lastRgpScan.status === 'pending' ? 'At Gate (Half/Partial Return)' : 'At Gate (Complete Return)';
@@ -1733,6 +1740,19 @@ router.get('/tracking-summary', wrap(async (req, res) => {
           deliveredAt: gateInScan.deliveredAt,
           acknowledgedAt: gateInScan.acknowledgedAt,
           acknowledgedByName: gateInScan.acknowledgedByName,
+        }
+        : null,
+      storeScan: storeScan
+        ? {
+          officer: storeScan.scannedByName,
+          time: storeScan.createdAt,
+          note: storeScan.note,
+          status: storeScan.status,
+          eventId: storeScan.eventId,
+          deliveryStatus: storeScan.deliveryStatus,
+          deliveredAt: storeScan.deliveredAt,
+          acknowledgedAt: storeScan.acknowledgedAt,
+          acknowledgedByName: storeScan.acknowledgedByName,
         }
         : null,
       supervisorScan: supervisorScan
