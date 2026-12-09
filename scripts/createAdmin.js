@@ -1,4 +1,4 @@
-// Usage: npm run create-admin -- "Admin Name" admin@example.com StrongPassword123
+
 const bcrypt = require('bcrypt');
 const pool = require('../src/db/pool');
 (async () => {
