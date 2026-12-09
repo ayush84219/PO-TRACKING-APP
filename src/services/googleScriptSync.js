@@ -57,6 +57,8 @@ async function syncScanToGoogleScript({
   const docRef = String(poNo || lotNo || '').trim();
   if (!docRef) return { skipped: true, reason: 'missing_doc_ref' };
 
+  const isRgp = String(docType || '').toUpperCase() === 'RGP';
+
   const bodyPayload = {
     action: mapped.action,
     do: 'submit',
@@ -70,6 +72,7 @@ async function syncScanToGoogleScript({
     name: String(scannedByName || 'Staff').trim(),
     status: status === 'completed' ? 'Received' : 'Half Received',
     note: String(note || ''),
+    remarks: isRgp ? '' : undefined,
     userAgent: 'MaterialScanApp',
   };
 

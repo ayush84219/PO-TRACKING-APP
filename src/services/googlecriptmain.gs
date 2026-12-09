@@ -1413,12 +1413,12 @@ function _handleMaterialScanSync(e, bodyObj) {
         if (scanStage === 'GATE_OUT') {
             nextStatus = 'Gate Out';
             setCol('Gate Out At', now);
-            setCol('Gate Out By', name);
+            setCol('Gate Out By', note ? (name + ' | ' + note) : name);
             logType = 'GATE OUT';
         } else if (scanStage === 'GATE_IN' || scanStage === 'GATE_INWARD') {
             nextStatus = 'Gate In';
             setCol('Gate In At', now);
-            setCol('Gate In By', name);
+            setCol('Gate In By', note ? (name + ' | ' + note) : name);
             logType = 'GATE IN';
         } else if (scanStage === 'STORE_INWARD') {
             nextStatus = 'In Store';
