@@ -1842,6 +1842,155 @@ router.post('/close-rgp', requireRole('admin'), wrap(async (req, res) => {
 }));
 
 /**
+ * POST /scans/force-close
+ * Admin one-click closure for PO, ZIP, DORI, or RGP:
+ * fills any missing scan stages in scans_app and marks the order Closed/Completed.
+ */
+router.post('/force-close', requireRole('admin'), wrap(async (req, res) => {
+  const rawInput = String(req.body?.docNumber || req.body?.poNumber || req.body?.rgpNo || '').trim();
+  const requestedType = String(req.body?.docType || 'AUTO').trim().toUpperCase();
+  const reason = String(req.body?.reason || '').trim() || 'Closed by Admin (all missing scans completed)';
+  if (!rawInput) {
+    return res.status(400).json({ error: 'Please enter a PO, ZIP, DORI, or RGP number.' });
+  }
+
+  const upper = rawInput.toUpperCase();
+  const digits = upper.replace(/[^0-9]/g, '');
+
+  let docType = requestedType;
+  if (docType === 'AUTO') {
+    if (upper.startsWith('RGP')) docType = 'RGP';
+    else if (upper.startsWith('ZIP')) docType = 'ZIP';
+    else if (upper.startsWith('DORI') || upper.startsWith('DOORI')) docType = 'DORI';
+    else docType = 'PO';
+  }
+
+  let fastHint = null;
+  if (binarySearchService.isWarmedUp) {
+    fastHint = binarySearchService.lookupFast(
+      upper,
+      docType === 'RGP' ? 'RGP' : docType === 'ZIP' ? 'ZIP' : docType === 'DORI' ? 'DORI' : null
+    );
+  }
+
+  let canonicalLot = upper;
+  if (docType === 'RGP') {
+    canonicalLot = (fastHint && fastHint.rgpNumber)
+      ? String(fastHint.rgpNumber).toUpperCase()
+      : (upper.startsWith('RGP') ? upper : `RGP-${upper}`);
+  } else if (docType === 'ZIP') {
+    canonicalLot = (fastHint && fastHint.poNumber)
+      ? String(fastHint.poNumber).toUpperCase()
+      : (upper.startsWith('ZIP') ? upper : `ZIP-PO-${digits || upper}`);
+  } else if (docType === 'DORI') {
+    canonicalLot = (fastHint && fastHint.poNumber)
+      ? String(fastHint.poNumber).toUpperCase()
+      : (upper.startsWith('DORI') || upper.startsWith('DOORI') ? upper : `DORI-PO-${digits || upper}`);
+  } else {
+    canonicalLot = (fastHint && fastHint.poNumber)
+      ? String(fastHint.poNumber).toUpperCase()
+      : (upper.startsWith('PO-') ? upper : `PO-${upper}`);
+  }
+
+  const variants = Array.from(new Set([
+    canonicalLot,
+    upper,
+    digits,
+    digits ? `PO-${digits}` : '',
+    digits ? `ZIP-${digits}` : '',
+    digits ? `ZIP-PO-${digits}` : '',
+    digits ? `DORI-${digits}` : '',
+    digits ? `DORI-PO-${digits}` : '',
+    digits ? `RGP-${digits}` : '',
+    digits ? `RGP/2026/${digits}` : '',
+  ].filter(Boolean)));
+
+  const placeholders = variants.map(() => '?').join(',');
+
+  // Ensure materials_app row exists and mark Closed
+  let materialId = null;
+  const [matRows] = await pool.query(
+    `SELECT id FROM materials_app WHERE UPPER(lot_number) IN (${placeholders}) LIMIT 1`,
+    variants
+  );
+  if (matRows.length > 0) {
+    materialId = matRows[0].id;
+    await pool.query("UPDATE materials_app SET status = 'Closed' WHERE id = ?", [materialId]);
+  } else {
+    const [insMat] = await pool.query(
+      "INSERT INTO materials_app (lot_number, material_name, status) VALUES (?, ?, 'Closed')",
+      [canonicalLot, `${docType} ${canonicalLot}`]
+    );
+    materialId = insMat.insertId;
+  }
+
+  // Find existing scan stages for this document
+  const [existingScans] = await pool.query(
+    `SELECT scan_stage FROM scans_app WHERE UPPER(bill_no) IN (${placeholders})`,
+    variants
+  );
+  const existingStages = new Set(existingScans.map((s) => String(s.scan_stage || '').toUpperCase()));
+
+  const requiredStages = docType === 'RGP'
+    ? ['GATE_OUT', 'GATE_IN', 'STORE_INWARD', 'SUPERVISOR_INWARD']
+    : ['GATE_INWARD', 'STORE_INWARD', 'SUPERVISOR_PICKUP'];
+
+  let addedStages = 0;
+  for (const stage of requiredStages) {
+    if (!existingStages.has(stage)) {
+      const isFinal = stage === 'SUPERVISOR_PICKUP' || stage === 'SUPERVISOR_INWARD';
+      const noteText = isFinal
+        ? `[ADMIN FORCE CLOSED] ${reason} (FINAL)`
+        : `[ADMIN FORCE CLOSED] ${stage} marked complete by ${req.user.name}`;
+      await pool.query(
+        `INSERT INTO scans_app (material_id, bill_no, scanned_by, status, scan_stage, note, event_id, delivery_status)
+         VALUES (?, ?, ?, 'completed', ?, ?, ?, 'acknowledged')`,
+        [
+          materialId,
+          canonicalLot,
+          req.user.id,
+          stage,
+          noteText,
+          `ADMIN-CLOSE-${stage}-${Date.now()}`,
+        ]
+      );
+      addedStages++;
+    }
+  }
+
+  // Update any matching order tables
+  await pool.query(`UPDATE purchase_orders SET status = 'Closed' WHERE UPPER(poNumber) IN (${placeholders})`, variants).catch(() => {});
+  await pool.query(`UPDATE purchase_orders_app SET status = 'Closed' WHERE UPPER(po_number) IN (${placeholders})`, variants).catch(() => {});
+  await pool.query(`UPDATE old_purchase_orders SET status = 'Received' WHERE UPPER(po_number) IN (${placeholders})`, variants).catch(() => {});
+  await pool.query(`UPDATE old_zip SET status = 'Received' WHERE UPPER(po_number) IN (${placeholders})`, variants).catch(() => {});
+  await pool.query(`UPDATE old_doori SET status = 'Received' WHERE UPPER(po_number) IN (${placeholders})`, variants).catch(() => {});
+  await pool.query(`UPDATE rgp SET status = 'Closed' WHERE UPPER(rgpNo) IN (${placeholders})`, variants).catch(() => {});
+  await pool.query(`UPDATE old_rgp SET status = 'Closed' WHERE UPPER(rgp_no) IN (${placeholders})`, variants).catch(() => {});
+
+  // Stop pending alarms/notifications for this lot
+  for (const v of variants) {
+    await acknowledgeLot(v, req.user.id, req.user.name).catch(() => {});
+  }
+
+  await logAudit({
+    eventType: 'ADMIN_FORCE_CLOSED',
+    lotNumber: canonicalLot,
+    userId: req.user.id,
+    userName: req.user.name,
+    userRole: req.user.role,
+    details: { docType, reason, addedStages },
+  });
+
+  res.json({
+    success: true,
+    docType,
+    docNumber: canonicalLot,
+    addedStages,
+    message: `${docType} ${canonicalLot} closed & all scan stages completed.`,
+  });
+}));
+
+/**
  * GET /scans/audit
  */
 router.get('/audit', requireRole('admin'), wrap(async (req, res) => {
