@@ -57,8 +57,6 @@ async function syncScanToGoogleScript({
   const docRef = String(poNo || lotNo || '').trim();
   if (!docRef) return { skipped: true, reason: 'missing_doc_ref' };
 
-  const isRgp = String(docType || '').toUpperCase() === 'RGP';
-
   const bodyPayload = {
     action: mapped.action,
     do: 'submit',
@@ -71,8 +69,10 @@ async function syncScanToGoogleScript({
     stage: mapped.stageLabel,
     name: String(scannedByName || 'Staff').trim(),
     status: status === 'completed' ? 'Received' : 'Half Received',
-    note: String(note || ''),
-    remarks: isRgp ? '' : undefined,
+    // Keep note & remarks empty so legacy Apps Script deployments never overwrite Sheet Remarks
+    note: '',
+    remarks: '',
+    scanDetail: String(note || ''),
     userAgent: 'MaterialScanApp',
   };
 
@@ -88,7 +88,9 @@ async function syncScanToGoogleScript({
     stage: bodyPayload.stage,
     name: bodyPayload.name,
     status: bodyPayload.status,
-    note: bodyPayload.note,
+    note: '',
+    remarks: '',
+    scanDetail: bodyPayload.scanDetail,
     userAgent: bodyPayload.userAgent,
   });
 

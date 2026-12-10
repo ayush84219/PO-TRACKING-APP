@@ -1377,7 +1377,7 @@ function _handleMaterialScanSync(e, bodyObj) {
     const scanStage = String(p.scanStage || '').trim().toUpperCase();
     const name = String(p.name || 'Staff').trim();
     const statusParam = String(p.status || 'Received').trim();
-    const note = String(p.note || '').trim();
+    const note = String(p.scanDetail || p.note || '').trim();
     const userAgent = String(p.userAgent || p['user-agent'] || 'MaterialScanApp');
     const now = _now();
     const today = _todayStr();
