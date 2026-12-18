@@ -1778,6 +1778,23 @@ router.get('/tracking-summary', wrap(async (req, res) => {
     ? poItems.filter((item) => item.supervisorName && isSupervisorNameMatch(req.user.name, item.supervisorName))
     : poItems;
 
+  const latestScanMs = (it) => {
+    const times = [
+      it.supervisorScan?.time,
+      it.storeScan?.time,
+      it.gateInwardScan?.time,
+      it.gateInScan?.time,
+      it.gateOutScan?.time,
+      it.date,
+    ]
+      .filter(Boolean)
+      .map((t) => new Date(t).getTime())
+      .filter((n) => !Number.isNaN(n));
+    return times.length ? Math.max(...times) : 0;
+  };
+  filteredPoItems.sort((a, b) => latestScanMs(b) - latestScanMs(a));
+  rgpItems.sort((a, b) => latestScanMs(b) - latestScanMs(a));
+
   res.json({
     pos: filteredPoItems,
     rgps: rgpItems,
