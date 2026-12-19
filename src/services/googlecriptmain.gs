@@ -1392,19 +1392,33 @@ function _handleMaterialScanSync(e, bodyObj) {
 
         const data = sh.getDataRange().getValues();
         const hdrs = data[0].map(h => String(h || '').trim());
-        const ixRgp = hdrs.indexOf('RGP No');
+        const hdrsLower = hdrs.map(h => h.toLowerCase());
+        let ixRgp = hdrsLower.indexOf('rgp no');
+        if (ixRgp < 0) ixRgp = hdrsLower.indexOf('rgp no.');
+        if (ixRgp < 0) ixRgp = hdrsLower.indexOf('rgp #');
+        if (ixRgp < 0) ixRgp = hdrsLower.indexOf('rgp_no');
+        if (ixRgp < 0) ixRgp = 0;
+
         const rawDigits = docRef.replace(/^RGP[-/]?/i, '');
+        const tailNum = rawDigits.replace(/^20\d{2}[/-]?/, '');
         const variants = [docRef, 'RGP/' + rawDigits, 'RGP-' + rawDigits, rawDigits];
 
         let rowIdx = -1;
         for (let i = 1; i < data.length; i++) {
             const cellVal = String(data[i][ixRgp] || '').trim().toUpperCase();
-            if (variants.indexOf(cellVal) >= 0) { rowIdx = i + 1; break; }
+            if (!cellVal) continue;
+            if (
+                variants.indexOf(cellVal) >= 0 ||
+                (tailNum && (cellVal === tailNum || cellVal.endsWith('/' + tailNum) || cellVal.endsWith('-' + tailNum)))
+            ) {
+                rowIdx = i + 1;
+                break;
+            }
         }
         if (rowIdx === -1) return _json({ ok: false, error: 'RGP not found in Fabric_RGP: ' + docRef });
 
         const setCol = (colName, val) => {
-            const c = hdrs.indexOf(colName);
+            const c = hdrsLower.indexOf(String(colName || '').trim().toLowerCase());
             if (c >= 0) sh.getRange(rowIdx, c + 1).setValue(val);
         };
 
