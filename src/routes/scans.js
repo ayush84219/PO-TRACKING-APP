@@ -1495,6 +1495,7 @@ router.get('/tracking-summary', wrap(async (req, res) => {
     }
   } catch {}
 
+  const matchedScanIds = new Set();
   const poItems = pos.map((po) => {
     const poNum = po.po_number || `PO-${po.id}`;
     const cleanNum = poNum.toUpperCase();
@@ -1506,7 +1507,17 @@ router.get('/tracking-summary', wrap(async (req, res) => {
       || cuttingSupMap[rawNum]
       || cuttingSupMap[designKey]
       || '';
-    const lotScans = scansByLot[cleanNum] || scansByLot[rawNum] || (digitsNum ? scansByLot[digitsNum] : null) || [];
+    const subSeries = (po.subType || '').toUpperCase();
+    const digitsCandidates = (digitsNum && scansByLot[digitsNum])
+      ? scansByLot[digitsNum].filter((s) => {
+          const sl = String(s.lotNumber || '').toUpperCase();
+          if (subSeries === 'ZIP' || cleanNum.startsWith('ZIP')) return !sl.startsWith('DORI') && !sl.startsWith('DOORI') && !sl.startsWith('RGP');
+          if (subSeries === 'DORI' || cleanNum.startsWith('DORI') || cleanNum.startsWith('DOORI')) return !sl.startsWith('ZIP') && !sl.startsWith('RGP');
+          return !sl.startsWith('ZIP') && !sl.startsWith('DORI') && !sl.startsWith('DOORI') && !sl.startsWith('RGP');
+        })
+      : [];
+    const lotScans = scansByLot[cleanNum] || scansByLot[rawNum] || digitsCandidates || [];
+    lotScans.forEach((s) => matchedScanIds.add(s.id));
 
     const gateInwardScan = lotScans.find(
       s => s.scanStage === 'GATE_INWARD' || (s.note && s.note.includes('[GATE ENTRY]')) || s.status === 'pending'
@@ -1644,6 +1655,7 @@ router.get('/tracking-summary', wrap(async (req, res) => {
     const gateInScan = lotScans.find(s => s.scanStage === 'GATE_IN' || (s.note && s.note.includes('[GATE IN]')));
     const storeScan = lotScans.find(s => s.scanStage === 'STORE_INWARD' || (s.note && s.note.includes('[STORE INWARD]')));
     const supervisorScan = lotScans.find(s => s.scanStage === 'SUPERVISOR_INWARD' || (s.note && s.note.includes('[SUPERVISOR INWARD]')));
+    lotScans.forEach((s) => matchedScanIds.add(s.id));
 
     const lastRgpScan = lotScans[lotScans.length - 1] || null;
     const hasFinalRgpClosed = lotScans.some(
@@ -1771,6 +1783,95 @@ router.get('/tracking-summary', wrap(async (req, res) => {
       historyCount: lotScans.length,
     };
   });
+
+  // Include ANY scanned old RGP, PO, ZIP, or DORI from scans_app that fell outside LIMIT 30/50
+  const unmatchedByLot = new Map();
+  for (const scan of allScans) {
+    if (matchedScanIds.has(scan.id)) continue;
+    const lotKey = String(scan.lotNumber || '').trim().toUpperCase();
+    if (!lotKey) continue;
+    if (!unmatchedByLot.has(lotKey)) unmatchedByLot.set(lotKey, []);
+    unmatchedByLot.get(lotKey).push(scan);
+  }
+  for (const [lotKey, lotScans] of unmatchedByLot.entries()) {
+    const isRgpLot = lotKey.startsWith('RGP') || lotScans.some(s => s.scanStage === 'GATE_OUT' || s.scanStage === 'GATE_IN' || s.scanStage === 'SUPERVISOR_INWARD');
+    const lastScan = lotScans[lotScans.length - 1] || null;
+    if (isRgpLot) {
+      const gateOutScan = lotScans.find(s => s.scanStage === 'GATE_OUT' || (s.note && s.note.includes('[GATE OUT]')));
+      const gateInScan = lotScans.find(s => s.scanStage === 'GATE_IN' || (s.note && s.note.includes('[GATE IN]')));
+      const storeScan = lotScans.find(s => s.scanStage === 'STORE_INWARD' || (s.note && s.note.includes('[STORE INWARD]')));
+      const supervisorScan = lotScans.find(s => s.scanStage === 'SUPERVISOR_INWARD' || (s.note && s.note.includes('[SUPERVISOR INWARD]')));
+      const hasFinalClosed = lotScans.some(s => s.scanStage === 'SUPERVISOR_INWARD' && (s.status === 'completed' || (s.note && s.note.includes('FINAL'))));
+      let currentStage = 'GATE_IN';
+      if (hasFinalClosed) currentStage = 'CLOSED';
+      else if (lastScan && lastScan.scanStage === 'STORE_INWARD') currentStage = 'AT_STORE';
+      else if (lastScan && lastScan.scanStage === 'GATE_IN') currentStage = 'GATE_IN';
+      else if (lastScan && lastScan.scanStage === 'GATE_OUT') currentStage = 'GATE_OUT';
+      rgpItems.push({
+        id: `rgp-scan-${lotKey}`,
+        docType: 'RGP',
+        rgpNumber: lotKey,
+        lotNumber: lotKey,
+        vendor: 'RGP Party',
+        purpose: 'Job Work (Old RGP)',
+        department: '',
+        vehicleNo: '',
+        date: lastScan?.createdAt || null,
+        expectedReturnDate: null,
+        isOldRgp: true,
+        status: currentStage === 'CLOSED' ? 'Closed' : (currentStage === 'AT_STORE' ? 'In Store' : 'At Gate'),
+        currentStage,
+        totalStages: 3,
+        currentStep: currentStage === 'CLOSED' ? 3 : (currentStage === 'AT_STORE' ? 2 : 1),
+        progressPercent: currentStage === 'CLOSED' ? 100 : (currentStage === 'AT_STORE' ? 75 : 33),
+        totalQuantity: 1,
+        unit: 'PCS',
+        itemsCount: 1,
+        gateOutScan: gateOutScan ? { officer: gateOutScan.scannedByName, time: gateOutScan.createdAt, note: gateOutScan.note, status: gateOutScan.status, eventId: gateOutScan.eventId } : null,
+        gateInScan: gateInScan ? { officer: gateInScan.scannedByName, time: gateInScan.createdAt, note: gateInScan.note, status: gateInScan.status, eventId: gateInScan.eventId } : null,
+        storeScan: storeScan ? { officer: storeScan.scannedByName, time: storeScan.createdAt, note: storeScan.note, status: storeScan.status, eventId: storeScan.eventId } : null,
+        supervisorScan: supervisorScan ? { officer: supervisorScan.scannedByName, time: supervisorScan.createdAt, note: supervisorScan.note, status: supervisorScan.status, eventId: supervisorScan.eventId } : null,
+        historyCount: lotScans.length,
+      });
+    } else {
+      const gateInwardScan = lotScans.find(s => s.scanStage === 'GATE_INWARD' || (s.note && s.note.includes('[GATE ENTRY]')) || s.status === 'pending');
+      const storeScan = lotScans.find(s => s.scanStage === 'STORE_INWARD' || (s.note && s.note.includes('[STORE INWARD]')));
+      const supervisorScan = lotScans.find(s => s.scanStage === 'SUPERVISOR_PICKUP' || (s.note && s.note.includes('[SUPERVISOR PICKUP]')) || s.status === 'completed');
+      const hasFinalClosed = lotScans.some(s => s.scanStage === 'SUPERVISOR_PICKUP' && (s.status === 'completed' || (s.note && s.note.includes('FINAL'))));
+      let currentStage = 'AT_GATE';
+      if (hasFinalClosed) currentStage = 'CLOSED';
+      else if (lastScan && lastScan.scanStage === 'STORE_INWARD') currentStage = 'AT_STORE';
+      else if (lastScan && lastScan.scanStage === 'SUPERVISOR_PICKUP') currentStage = 'PARTIAL_RECEIVED';
+      const subType = lotKey.startsWith('ZIP') ? 'ZIP' : (lotKey.startsWith('DORI') || lotKey.startsWith('DOORI')) ? 'DORI' : 'STANDARD';
+      const rawKey = lotKey.replace(/^(ZIP-PO-|DORI-PO-|DOORI-PO-|PO-|ZIP-|DORI-|DOORI-)/, '');
+      const digitsKey = lotKey.replace(/[^0-9]/g, '');
+      const resolvedSup = cuttingSupMap[lotKey] || cuttingSupMap[rawKey] || cuttingSupMap[digitsKey] || '';
+      poItems.push({
+        id: `po-scan-${lotKey}`,
+        docType: 'PO',
+        poNumber: lotKey,
+        lotNumber: lotKey,
+        subType,
+        vendor: subType === 'ZIP' ? 'Zip Supplier' : subType === 'DORI' ? 'Doori Supplier' : 'Supplier',
+        designName: `${subType === 'STANDARD' ? 'Old PO' : subType} ${lotKey}`,
+        date: lastScan?.createdAt || null,
+        status: currentStage === 'CLOSED' ? 'Closed' : (currentStage === 'AT_STORE' ? 'In Store' : 'At Gate'),
+        statusDisplay: currentStage === 'CLOSED' ? 'Closed' : (currentStage === 'AT_STORE' ? 'In Store (Awaiting Supervisor)' : 'At Gate (Complete)'),
+        currentStage,
+        totalStages: 3,
+        currentStep: currentStage === 'CLOSED' ? 3 : (currentStage === 'AT_STORE' ? 2 : 1),
+        progressPercent: currentStage === 'CLOSED' ? 100 : (currentStage === 'AT_STORE' ? 66 : 33),
+        totalQuantity: 1,
+        unit: 'PCS',
+        itemsCount: 1,
+        supervisorName: resolvedSup,
+        gateInwardScan: gateInwardScan ? { officer: gateInwardScan.scannedByName, time: gateInwardScan.createdAt, note: gateInwardScan.note, status: gateInwardScan.status, eventId: gateInwardScan.eventId } : null,
+        storeScan: storeScan ? { officer: storeScan.scannedByName, time: storeScan.createdAt, note: storeScan.note, status: storeScan.status, eventId: storeScan.eventId } : null,
+        supervisorScan: supervisorScan ? { officer: supervisorScan.scannedByName, time: supervisorScan.createdAt, note: supervisorScan.note, status: supervisorScan.status, eventId: supervisorScan.eventId } : null,
+        historyCount: lotScans.length,
+      });
+    }
+  }
 
   // If logged-in user is a Supervisor, show ONLY lots assigned to them!
   const isSupViewer = req.user && req.user.role === 'supervisor';
