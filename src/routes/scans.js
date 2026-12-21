@@ -2426,6 +2426,58 @@ router.get('/scanner-details', wrap(async (req, res) => {
   res.json({ items, page: p, hasMore: items.length === limit });
 }));
 
+async function ensureOperatorNamesTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS operator_names_app (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(120) NOT NULL UNIQUE,
+      role VARCHAR(40) DEFAULT 'gate',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+router.get('/operator-names', wrap(async (req, res) => {
+  await ensureOperatorNamesTable();
+  const [rows] = await pool.query(
+    'SELECT id, name, role, created_at AS createdAt FROM operator_names_app ORDER BY name ASC'
+  );
+  res.json({
+    items: rows,
+    names: rows.map((r) => r.name),
+  });
+}));
+
+router.post('/operator-names', requireRole('admin'), wrap(async (req, res) => {
+  await ensureOperatorNamesTable();
+  const name = String(req.body?.name || '').trim();
+  const role = String(req.body?.role || 'gate').trim().toLowerCase() || 'gate';
+  if (!name) {
+    return res.status(400).json({ error: 'Name is required' });
+  }
+  await pool.query(
+    'INSERT INTO operator_names_app (name, role) VALUES (?, ?) ON DUPLICATE KEY UPDATE role = VALUES(role)',
+    [name, role]
+  );
+  const [rows] = await pool.query(
+    'SELECT id, name, role, created_at AS createdAt FROM operator_names_app ORDER BY name ASC'
+  );
+  res.json({ ok: true, items: rows, names: rows.map((r) => r.name) });
+}));
+
+router.delete('/operator-names/:id', requireRole('admin'), wrap(async (req, res) => {
+  await ensureOperatorNamesTable();
+  const id = parseInt(req.params.id, 10);
+  if (!Number.isFinite(id)) {
+    return res.status(400).json({ error: 'Invalid ID' });
+  }
+  await pool.query('DELETE FROM operator_names_app WHERE id = ?', [id]);
+  const [rows] = await pool.query(
+    'SELECT id, name, role, created_at AS createdAt FROM operator_names_app ORDER BY name ASC'
+  );
+  res.json({ ok: true, items: rows, names: rows.map((r) => r.name) });
+}));
+
 router.get('/', requireRole('admin'), wrap(async (req, res) => {
   const { limit, offset, page: p } = page(req.query);
   const where = ['1=1']; const args = [];
