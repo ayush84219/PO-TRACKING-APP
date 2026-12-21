@@ -2120,20 +2120,26 @@ router.post('/force-close', requireRole('admin'), wrap(async (req, res) => {
  * so Admin can see which scans updated in Google Sheet vs which need syncing.
  */
 router.get('/sheet-compare', requireRole('admin'), wrap(async (req, res) => {
-  const limit = Math.min(Math.max(parseInt(req.query.limit) || 50, 10), 100);
+  const limit = Math.min(Math.max(parseInt(req.query.limit) || 200, 10), 500);
+  const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+  const selectedDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
   const apiKey = process.env.GOOGLE_API_KEY;
   if (!apiKey) {
     return res.status(400).json({ error: 'GOOGLE_API_KEY is not configured on the server.' });
   }
+
+  const dateWhere = selectedDate ? 'WHERE DATE(s.created_at) = ?' : '';
+  const queryParams = selectedDate ? [selectedDate, limit * 2] : [limit * 2];
 
   const [scanRows] = await pool.query(
     `SELECT s.id, s.bill_no AS billNo, s.scan_stage AS scanStage, s.status, s.note,
             s.created_at AS createdAt, COALESCE(u.name, 'Officer') AS scannedByName
      FROM scans_app s
      LEFT JOIN user_app u ON u.id = s.scanned_by
+     ${dateWhere}
      ORDER BY s.created_at DESC, s.id DESC
      LIMIT ?`,
-    [limit * 2]
+    queryParams
   );
 
   // Keep latest scan per bill_no (up to limit)
