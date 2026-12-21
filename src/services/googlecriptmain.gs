@@ -1163,6 +1163,10 @@ function doGet(e) {
             return _json({ ok: true, version: 'UNIFIED_V2', sheets: ['PO', 'RGP', 'ZIP', 'DORI'] });
         }
 
+        if (action === 'materialscan_sync' && String(e.parameter.do || '').toLowerCase() === 'submit') {
+            return _handleMaterialScanSync(e);
+        }
+
         if (action === 'gate') {
             const poNo = String(e.parameter.po || '').trim();
             if (!poNo) return _scaffold('<div class="card danger">⚠️ Missing PO number.</div>', 'PO');
