@@ -491,4 +491,8 @@ module.exports = {
   syncAllGoogleSheets,
   startSheetSyncScheduler,
   stopSheetSyncScheduler,
+  extractSpreadsheetId,
+  fetchSheetValues,
+  buildHeaderIndex,
+  cell,
 };

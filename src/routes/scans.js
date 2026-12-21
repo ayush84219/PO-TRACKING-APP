@@ -16,6 +16,12 @@ const { binarySearchService } = require('../services/binarySearchService');
 const { getUsersByRole, resolveSupervisorUsers, isSupervisorNameMatch, resolveLotSupervisor } = require('../services/userDirectory');
 const { upsertScannerDetail } = require('../services/scannerDetailsService');
 const { syncScanToGoogleScript } = require('../services/googleScriptSync');
+const {
+  extractSpreadsheetId,
+  fetchSheetValues,
+  buildHeaderIndex,
+  cell,
+} = require('../services/googleSheetSync');
 
 router.use(authenticate);
 
@@ -2105,6 +2111,223 @@ router.post('/force-close', requireRole('admin'), wrap(async (req, res) => {
     docNumber: canonicalLot,
     addedStages,
     message: `${docType} ${canonicalLot} closed & all scan stages completed.`,
+  });
+}));
+
+/**
+ * GET /scans/sheet-compare
+ * Compare latest MySQL scans (scans_app) against live Google Sheets (PO, RGP, ZIP, DORI)
+ * so Admin can see which scans updated in Google Sheet vs which need syncing.
+ */
+router.get('/sheet-compare', requireRole('admin'), wrap(async (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit) || 50, 10), 100);
+  const apiKey = process.env.GOOGLE_API_KEY;
+  if (!apiKey) {
+    return res.status(400).json({ error: 'GOOGLE_API_KEY is not configured on the server.' });
+  }
+
+  const [scanRows] = await pool.query(
+    `SELECT s.id, s.bill_no AS billNo, s.scan_stage AS scanStage, s.status, s.note,
+            s.created_at AS createdAt, COALESCE(u.name, 'Officer') AS scannedByName
+     FROM scans_app s
+     LEFT JOIN user_app u ON u.id = s.scanned_by
+     ORDER BY s.created_at DESC, s.id DESC
+     LIMIT ?`,
+    [limit * 2]
+  );
+
+  // Keep latest scan per bill_no (up to limit)
+  const latestByBill = new Map();
+  for (const r of scanRows) {
+    const key = String(r.billNo || '').trim().toUpperCase();
+    if (!key || latestByBill.has(key)) continue;
+    latestByBill.set(key, r);
+    if (latestByBill.size >= limit) break;
+  }
+
+  const poId = extractSpreadsheetId(process.env.PO_SPREADSHEET_ID || '1hy43mDxXtGVq4jeMV_NxX25Q7tnX55NnplN7eqpT74k');
+  const rgpId = extractSpreadsheetId(process.env.RGP_SPREADSHEET_ID || '1BZ-ufmxeqa9XdU-jkuIgeNxHvhnYKjWj4UpnI3bHJKo');
+  const zipId = extractSpreadsheetId(process.env.zip_google_sheet || process.env.ZIP_SPREADSHEET_ID || '16mifNw0WMIlnZ1XRHsuH_8kVUm_6Y1O3uVsoM-Hjppo');
+  const doriId = extractSpreadsheetId(process.env.dori_google_sheet || process.env.DORI_SPREADSHEET_ID || '1LjwZqU26F0xwL1tEyps8txsM1qS8LLUuE-sy_4CQK6k');
+
+  const [poMainRows, rgpRows, zipRows, doriRows] = await Promise.all([
+    fetchSheetValues(poId, 'PO_Main!A1:S', apiKey).catch(() => []),
+    fetchSheetValues(rgpId, 'Fabric_RGP!A1:W', apiKey).catch(() => []),
+    fetchSheetValues(zipId, 'ZipPurchaseOrders!A1:Z', apiKey).catch(() => []),
+    fetchSheetValues(doriId, 'DoriPurchaseOrders!A1:Z', apiKey).catch(() => []),
+  ]);
+
+  const buildLookup = (rows, keyCols, mapper) => {
+    const exact = new Map();
+    const tail = new Map();
+    if (rows.length < 2) return { exact, tail };
+    const h = buildHeaderIndex(rows[0]);
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i];
+      let idVal = '';
+      for (const k of keyCols) {
+        idVal = cell(r, h, k);
+        if (idVal) break;
+      }
+      if (!idVal) continue;
+      const upperId = idVal.toUpperCase();
+      const entry = mapper(r, h, upperId);
+      exact.set(upperId, entry);
+      const digits = upperId.replace(/^(ZIP-PO-|DORI-PO-|DOORI-PO-|PO-|ZIP-|DORI-|DOORI-|RGP[-/]?)/, '').replace(/^20\d{2}[/-]?/, '');
+      if (digits) tail.set(digits, entry);
+    }
+    return { exact, tail };
+  };
+
+  const poLookup = buildLookup(poMainRows, ['po #', 'po no', 'po_number'], (r, h, id) => ({
+    sheetRef: id,
+    sheetStatus: cell(r, h, 'status'),
+    gateInfo: cell(r, h, 'gate in at'),
+    receivedInfo: cell(r, h, 'received at'),
+    updatedAt: cell(r, h, 'updated at'),
+  }));
+
+  const rgpLookup = buildLookup(rgpRows, ['rgp no', 'rgp no.', 'rgp #'], (r, h, id) => ({
+    sheetRef: id,
+    sheetStatus: cell(r, h, 'status'),
+    gateInfo: cell(r, h, 'gate in by', 'gate out by', 'gate in at', 'gate out at'),
+    receivedInfo: cell(r, h, 'return date'),
+    updatedAt: cell(r, h, 'updated at'),
+  }));
+
+  const zipLookup = buildLookup(zipRows, ['po_number', 'lot number'], (r, h, id) => ({
+    sheetRef: id,
+    sheetStatus: cell(r, h, 'status'),
+    gateInfo: cell(r, h, 'gate entry person', 'gate entry date'),
+    receivedInfo: cell(r, h, 'material received by', 'material received date'),
+    updatedAt: cell(r, h, 'material entry date', 'gate entry date'),
+  }));
+
+  const doriLookup = buildLookup(doriRows, ['po_number', 'lot number'], (r, h, id) => ({
+    sheetRef: id,
+    sheetStatus: cell(r, h, 'status'),
+    gateInfo: cell(r, h, 'gate entry person', 'gate entry date'),
+    receivedInfo: cell(r, h, 'material received by', 'material received date'),
+    updatedAt: cell(r, h, 'material entry date', 'gate entry date'),
+  }));
+
+  const items = [];
+  for (const [billNo, scan] of latestByBill.entries()) {
+    const stage = String(scan.scanStage || '').toUpperCase();
+    const isRgp = billNo.startsWith('RGP') || stage === 'GATE_OUT' || stage === 'GATE_IN' || stage === 'SUPERVISOR_INWARD';
+    const isZip = billNo.startsWith('ZIP');
+    const isDori = billNo.startsWith('DORI') || billNo.startsWith('DOORI');
+    const docType = isRgp ? 'RGP' : isZip ? 'ZIP' : isDori ? 'DORI' : 'PO';
+
+    const lookup = isRgp ? rgpLookup : isZip ? zipLookup : isDori ? doriLookup : poLookup;
+    const rawTail = billNo.replace(/^(ZIP-PO-|DORI-PO-|DOORI-PO-|PO-|ZIP-|DORI-|DOORI-|RGP[-/]?)/, '').replace(/^20\d{2}[/-]?/, '');
+    const sheetRow = lookup.exact.get(billNo) || (rawTail ? lookup.tail.get(rawTail) : null) || null;
+
+    let inSync = false;
+    let mismatchReason = '';
+
+    if (!sheetRow) {
+      mismatchReason = 'Not found in Google Sheet';
+    } else {
+      const stLower = String(sheetRow.sheetStatus || '').toLowerCase();
+      if (stage === 'GATE_OUT') {
+        inSync = stLower.includes('gate out') || !!sheetRow.gateInfo;
+        if (!inSync) mismatchReason = `Sheet status is "${sheetRow.sheetStatus || 'Active'}" (Gate Out missing)`;
+      } else if (stage === 'GATE_IN' || stage === 'GATE_INWARD') {
+        inSync = stLower.includes('gate') || stLower.includes('store') || stLower.includes('receiv') || stLower.includes('clos') || !!sheetRow.gateInfo;
+        if (!inSync) mismatchReason = `Sheet status is "${sheetRow.sheetStatus || 'Open'}" (Gate In missing)`;
+      } else if (stage === 'STORE_INWARD') {
+        inSync = stLower.includes('store') || stLower.includes('receiv') || stLower.includes('clos');
+        if (!inSync) mismatchReason = `Sheet status is "${sheetRow.sheetStatus || 'Open'}" (In Store missing)`;
+      } else if (stage === 'SUPERVISOR_PICKUP' || stage === 'SUPERVISOR_INWARD') {
+        inSync = stLower.includes('receiv') || stLower.includes('clos') || stLower.includes('half') || !!sheetRow.receivedInfo;
+        if (!inSync) mismatchReason = `Sheet status is "${sheetRow.sheetStatus || 'Open'}" (Supervisor receipt missing)`;
+      } else {
+        inSync = !!sheetRow.sheetStatus && !['active', 'open', 'pending'].includes(stLower);
+        if (!inSync) mismatchReason = `Sheet status is "${sheetRow.sheetStatus || 'Pending'}"`;
+      }
+    }
+
+    items.push({
+      id: scan.id,
+      billNo,
+      docType,
+      scanStage: stage || 'SCAN',
+      mysqlStatus: scan.status,
+      scannedByName: scan.scannedByName,
+      scannedAt: scan.createdAt,
+      note: scan.note || '',
+      sheetFound: !!sheetRow,
+      sheetRef: sheetRow?.sheetRef || null,
+      sheetStatus: sheetRow?.sheetStatus || 'Not Found',
+      sheetGateInfo: sheetRow?.gateInfo || '',
+      sheetReceivedInfo: sheetRow?.receivedInfo || '',
+      sheetUpdatedAt: sheetRow?.updatedAt || '',
+      inSync,
+      mismatchReason,
+    });
+  }
+
+  const syncedCount = items.filter((i) => i.inSync).length;
+  res.json({
+    total: items.length,
+    syncedCount,
+    outOfSyncCount: items.length - syncedCount,
+    items,
+  });
+}));
+
+/**
+ * POST /scans/sheet-sync-one
+ * Re-push a MySQL scan (or multiple out-of-sync scans) to Google Apps Script / Sheet.
+ */
+router.post('/sheet-sync-one', requireRole('admin'), wrap(async (req, res) => {
+  const { billNo, docType, scanStage, scannedByName, status, note, items } = req.body || {};
+
+  if (Array.isArray(items) && items.length > 0) {
+    const results = [];
+    for (const it of items.slice(0, 25)) {
+      const r = await syncScanToGoogleScript({
+        docType: it.docType || 'PO',
+        poNo: it.billNo,
+        lotNo: it.billNo,
+        scanStage: it.scanStage || 'GATE_INWARD',
+        scannedByName: it.scannedByName || req.user.name || 'Officer',
+        status: it.mysqlStatus || it.status || 'completed',
+        note: it.note || '',
+      });
+      results.push({ billNo: it.billNo, ...r });
+    }
+    const okCount = results.filter((r) => r.ok).length;
+    return res.json({
+      success: okCount > 0,
+      syncedCount: okCount,
+      total: results.length,
+      results,
+      message: `Synced ${okCount} of ${results.length} scan(s) to Google Sheet.`,
+    });
+  }
+
+  if (!billNo) {
+    return res.status(400).json({ error: 'billNo is required' });
+  }
+
+  const result = await syncScanToGoogleScript({
+    docType: docType || (String(billNo).toUpperCase().startsWith('RGP') ? 'RGP' : 'PO'),
+    poNo: billNo,
+    lotNo: billNo,
+    scanStage: scanStage || 'GATE_INWARD',
+    scannedByName: scannedByName || req.user.name || 'Officer',
+    status: status || 'completed',
+    note: note || '',
+  });
+
+  res.json({
+    success: !!result.ok,
+    ...result,
+    message: result.ok
+      ? `${billNo} synced to Google Sheet successfully.`
+      : `Google Sheet sync returned: ${result.error || result.response || result.reason || 'Failed'}`,
   });
 }));
 
