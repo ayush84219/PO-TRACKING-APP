@@ -194,10 +194,56 @@ async function getTokensForUsers(userIds) {
 /**
  * Send push notification via FCM / Expo to specified user IDs
  */
+async function ensureGeofenceTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS user_geofence_status_app (
+      user_id INT PRIMARY KEY,
+      inside_company TINYINT(1) NOT NULL DEFAULT 1,
+      distance_meters INT NULL,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    )
+  `).catch(() => {});
+}
+
+async function setUserGeofenceStatus(userId, insideCompany, distanceMeters = null) {
+  if (!userId) return;
+  await ensureGeofenceTable();
+  await pool.query(
+    `INSERT INTO user_geofence_status_app (user_id, inside_company, distance_meters)
+     VALUES (?, ?, ?)
+     ON DUPLICATE KEY UPDATE inside_company = VALUES(inside_company), distance_meters = VALUES(distance_meters)`,
+    [userId, insideCompany ? 1 : 0, distanceMeters]
+  );
+}
+
+async function filterInCompanyUserIds(userIds) {
+  if (!Array.isArray(userIds) || !userIds.length) return [];
+  try {
+    await ensureGeofenceTable();
+    const placeholders = userIds.map(() => '?').join(',');
+    const [rows] = await pool.query(
+      `SELECT user_id, inside_company FROM user_geofence_status_app WHERE user_id IN (${placeholders})`,
+      userIds
+    );
+    const outsideSet = new Set(
+      rows.filter((r) => Number(r.inside_company) === 0).map((r) => Number(r.user_id))
+    );
+    return userIds.filter((id) => !outsideSet.has(Number(id)));
+  } catch {
+    return userIds;
+  }
+}
+
 async function sendFcmPush(userIds, title, message, data = {}) {
   if (!Array.isArray(userIds) || !userIds.length) return { sent: 0, failed: 0 };
 
-  const tokenRows = await getTokensForUsers(userIds);
+  const allowedUserIds = await filterInCompanyUserIds(userIds);
+  if (!allowedUserIds.length) {
+    console.log(`[FCM] Skipped push: all target users [${userIds.join(', ')}] are outside company geofence.`);
+    return { sent: 0, failed: 0, skippedOutsideCompany: true };
+  }
+
+  const tokenRows = await getTokensForUsers(allowedUserIds);
   if (!tokenRows.length) {
     console.log(`[FCM] No registered push tokens found for users: [${userIds.join(', ')}]. In-app notification delivered.`);
     return { sent: 0, failed: 0 };
@@ -397,5 +443,7 @@ module.exports = {
   getTokensForUsers,
   sendFcmPush,
   isFirebaseReady,
+  setUserGeofenceStatus,
+  filterInCompanyUserIds,
 };
 

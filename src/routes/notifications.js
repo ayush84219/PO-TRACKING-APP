@@ -908,4 +908,19 @@ router.post('/alarm/trigger', wrap(async (req, res) => {
   res.json(result);
 }));
 
+/**
+ * POST /notifications/location-status
+ * Records whether the authenticated user is inside the 800m company geofence.
+ * Outside users will not receive push notifications; inside users receive all notifications.
+ */
+router.post('/location-status', wrap(async (req, res) => {
+  const { setUserGeofenceStatus } = require('../services/fcmPush');
+  const insideCompany = req.body?.insideCompany !== false;
+  const distanceMeters = req.body?.distanceMeters !== undefined && req.body?.distanceMeters !== null
+    ? Math.round(Number(req.body.distanceMeters))
+    : null;
+  await setUserGeofenceStatus(req.user.id, Boolean(insideCompany), Number.isFinite(distanceMeters) ? distanceMeters : null);
+  res.json({ ok: true, insideCompany: Boolean(insideCompany), distanceMeters });
+}));
+
 module.exports = router;
