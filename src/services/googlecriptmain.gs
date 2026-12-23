@@ -420,7 +420,7 @@ function _poGateFormHTML(poNo) {
             f.lat.value = pos.coords.latitude; f.lng.value = pos.coords.longitude;
             document.getElementById('geo').textContent = "Location captured.";
           }, function(){
-            document.getElementById('geo').textContent = "Location not allowed. You can still submit.";
+            document.getElementById('geo').textConxtent = "Location not allowed. You can still submit.";
           }, {enableHighAccuracy:true, timeout:8000});
         }
       })();
