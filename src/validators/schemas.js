@@ -14,7 +14,7 @@ module.exports = {
   password: z.object({ currentPassword: z.string().min(1), newPassword: z.string().min(8).max(100) }),
   scan: z.object({
     lotNumber: z.string().trim().min(1).max(100),
-    materialName: z.string().trim().max(150).optional(),
+    materialName: z.string().trim().max(500).optional(),
     status,
     note: z.string().trim().max(500).optional(),
     scanStage: z.enum(['GATE_INWARD', 'GATE_OUT', 'GATE_IN', 'STORE_INWARD', 'SUPERVISOR_PICKUP', 'SUPERVISOR_INWARD']).optional(),

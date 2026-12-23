@@ -65,7 +65,7 @@ function formatScanTime(iso) {
 router.post('/', wrap(async (req, res) => {
   const parsed = S.scan.parse(req.body);
   const rawLot = parsed.lotNumber.trim();
-  const materialName = (parsed.materialName || '').trim();
+  const materialName = (parsed.materialName || '').trim().slice(0, 150);
   let status = parsed.status;
   const note = (parsed.note || '').trim();
   const me = req.user;
