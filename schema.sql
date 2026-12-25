@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS user_app (
 CREATE TABLE IF NOT EXISTS materials_app (
   id INT AUTO_INCREMENT PRIMARY KEY,
   lot_number VARCHAR(100) NOT NULL UNIQUE,
-  material_name VARCHAR(150) NOT NULL,
+  material_name VARCHAR(1500) NOT NULL,
   status VARCHAR(50) NOT NULL DEFAULT 'pending',
   scan_count INT NOT NULL DEFAULT 0,
   last_scanned_by INT NULL,
