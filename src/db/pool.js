@@ -9,9 +9,10 @@ module.exports = mysql.createPool({
   ...db,
   ssl,
   waitForConnections: true,
-  connectionLimit: 5,        // Optimized for 10-user team (reduces server thread RAM)
-  maxIdle: 2,                // Close extra idle connections
+  connectionLimit: 15,       // Prevent background sheet/alarm jobs from blocking login/scans
+  maxIdle: 5,                // Close extra idle connections
   idleTimeout: 30000,        // Close idle connections after 30s to save Railway memory
+  connectTimeout: 10000,
   enableKeepAlive: true,
   keepAliveInitialDelay: 10000,
   timezone: 'Z',
