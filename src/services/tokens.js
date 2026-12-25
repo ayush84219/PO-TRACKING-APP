@@ -13,12 +13,12 @@ const signAccess = (u) =>
       baseRole: u.baseRole || u.base_role || u.role,
     },
     accessSecret,
-    { expiresIn: '15m' }
+    { expiresIn: '24h' }
   );
 
 async function issueRefresh(userId) {
-  const token = jwt.sign({ id: userId }, refreshSecret, { expiresIn: '7d', jwtid: crypto.randomUUID() });
-  const exp = new Date(Date.now() + 7 * 24 * 3600 * 1000);
+  const token = jwt.sign({ id: userId }, refreshSecret, { expiresIn: '30d', jwtid: crypto.randomUUID() });
+  const exp = new Date(Date.now() + 30 * 24 * 3600 * 1000);
   await pool.query('INSERT INTO refresh_tokens_app (user_id, token_hash, expires_at) VALUES (?,?,?)', [userId, sha(token), exp]);
   return token;
 }
