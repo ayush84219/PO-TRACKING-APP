@@ -161,9 +161,9 @@ async function lookupRgp(upperLot, digitsOnly) {
             s.scanned_by AS scannedById, COALESCE(u.name, 'Officer') AS scannedByName, u.role AS scannedByRole
      FROM scans_app s
      LEFT JOIN user_app u ON u.id = s.scanned_by
-     WHERE s.bill_no IN (?, ?, ?, ?, ?, ?) OR s.bill_no = ?
+     WHERE s.bill_no IN (?, ?, ?, ?, ?, ?, ?)
      ORDER BY s.id ASC`,
-    [rgpNumber, cleanRgpDigits, `RGP-${cleanRgpDigits}`, `RGP/${cleanRgpDigits}`, `PO-${cleanRgpDigits}`, cleanRgp, rgp ? rgp.id : -1]
+    [rgpNumber, cleanRgpDigits, `RGP-${cleanRgpDigits}`, `RGP/${cleanRgpDigits}`, `PO-${cleanRgpDigits}`, cleanRgp, String(rgp?.id ?? '')]
   );
 
   const gateOutScan = scans.find(s => s.scan_stage === 'GATE_OUT' || (s.note && s.note.includes('[GATE OUT]')));

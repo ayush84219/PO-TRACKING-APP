@@ -84,6 +84,10 @@ async function initSchema() {
       if (oldLotCol.length && !billNoCol.length) {
         await conn.query("ALTER TABLE scans_app CHANGE COLUMN lot_number bill_no VARCHAR(100) NOT NULL");
       }
+      const [billIdx] = await conn.query("SHOW INDEX FROM scans_app WHERE Key_name = 'idx_scans_app_bill'");
+      if (!billIdx.length) {
+        await conn.query("CREATE INDEX idx_scans_app_bill ON scans_app (bill_no)").catch(() => {});
+      }
       const [stageCol] = await conn.query("SHOW COLUMNS FROM scans_app LIKE 'scan_stage'");
       if (!stageCol.length) {
         await conn.query("ALTER TABLE scans_app ADD COLUMN scan_stage VARCHAR(50) NULL AFTER status");
