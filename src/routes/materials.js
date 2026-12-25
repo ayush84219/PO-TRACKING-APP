@@ -662,11 +662,13 @@ const handleLookup = wrap(async (req, res) => {
     if (rgpResult) return res.json(rgpResult);
   }
 
-  // Pre-check for numeric lots (e.g. 65031): check Zip & Doori before checking old_purchase_orders
+  // Pre-check for numeric lots (e.g. 65031): check Zip & Doori in parallel before checking old_purchase_orders
   if (!pos.length && !oldPos.length && digitsOnly && !isExplicitPo) {
-    const earlyZip = await lookupZip(upperLot, digitsOnly);
+    const [earlyZip, earlyDoori] = await Promise.all([
+      lookupZip(upperLot, digitsOnly),
+      lookupDoori(upperLot, digitsOnly),
+    ]);
     if (earlyZip) return res.json(earlyZip);
-    const earlyDoori = await lookupDoori(upperLot, digitsOnly);
     if (earlyDoori) return res.json(earlyDoori);
   }
 
